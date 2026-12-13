@@ -584,13 +584,14 @@ impl Storage {
                 .and_then(|v| v.parse::<u8>().ok())
                 .unwrap_or(0)
                 .clamp(0, 18),
-            dock_auto_hide: get_bool("dock_auto_hide", true),
+            dock_auto_hide: get_bool("dock_auto_hide", false),
             rail_hold_enabled: get_bool("rail_hold_enabled", true),
             rail_hold_ms: map
                 .get("rail_hold_ms")
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(1800)
                 .clamp(400, 3000),
+            spotify_enabled: get_bool("spotify_enabled", true),
         })
     }
 
@@ -712,6 +713,7 @@ impl Storage {
             ("dock_auto_hide", b(settings.dock_auto_hide)),
             ("rail_hold_enabled", b(settings.rail_hold_enabled)),
             ("rail_hold_ms", settings.rail_hold_ms.clamp(400, 3000).to_string()),
+            ("spotify_enabled", b(settings.spotify_enabled)),
         ];
         for (k, v) in pairs {
             conn.execute(
@@ -2491,17 +2493,20 @@ mod tests {
         assert!(!saved.bg_parallax_enabled);
         assert_eq!(saved.bg_dim, 88);
         assert_eq!(saved.bg_blur, 18);
-        assert!(saved.dock_auto_hide);
+        assert!(!saved.dock_auto_hide);
         assert!(saved.rail_hold_enabled);
         assert_eq!(saved.rail_hold_ms, 1800);
+        assert!(saved.spotify_enabled);
         let mut s2 = saved;
-        s2.dock_auto_hide = false;
+        s2.dock_auto_hide = true;
         s2.rail_hold_enabled = false;
         s2.rail_hold_ms = 5000; // clamped to 3000
+        s2.spotify_enabled = false;
         let saved2 = db.save_settings(&s2).unwrap();
-        assert!(!saved2.dock_auto_hide);
+        assert!(saved2.dock_auto_hide);
         assert!(!saved2.rail_hold_enabled);
         assert_eq!(saved2.rail_hold_ms, 3000);
+        assert!(!saved2.spotify_enabled);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

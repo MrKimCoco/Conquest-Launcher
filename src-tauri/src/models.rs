@@ -234,12 +234,14 @@ pub struct AppSettings {
     pub bg_dim: u8,
     #[serde(default)]
     pub bg_blur: u8,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub dock_auto_hide: bool,
     #[serde(default = "default_true")]
     pub rail_hold_enabled: bool,
     #[serde(default = "default_rail_hold_ms")]
     pub rail_hold_ms: u32,
+    #[serde(default = "default_true")]
+    pub spotify_enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

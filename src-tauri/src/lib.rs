@@ -68,7 +68,18 @@ pub struct AppState {
     pub gpus_cache: Arc<std::sync::Mutex<Option<Vec<GpuAdapterInfo>>>>,
     pub discord_rpc: Arc<DiscordRpcManager>,
     pub browser_url: Arc<std::sync::Mutex<String>>,
+    pub spotify_state: Arc<std::sync::Mutex<SpotifyPlayerState>>,
     pub hardware: HardwareInfo,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpotifyPlayerState {
+    pub active: bool,
+    pub visible: bool,
+    pub playing: bool,
+    pub track: String,
+    pub artist: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -152,10 +163,14 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> AppResult<BootstrapS
 
 #[tauri::command]
 async fn update_settings(
+    app: AppHandle,
     state: State<'_, AppState>,
     settings: AppSettings,
 ) -> AppResult<AppSettings> {
     let saved = state.storage.save_settings(&settings)?;
+    if !saved.spotify_enabled {
+        shutdown_spotify_webview(&app, &state.spotify_state);
+    }
     let _ = crate::gpu::set_windows_startup(saved.open_on_startup);
     let rpc = state.discord_rpc.clone();
     let rpc_en = saved.discord_rpc_enabled;
@@ -1510,7 +1525,7 @@ fn make_launch_callbacks(
         .unwrap_or(false);
     let status_cb: StatusCallback = Arc::new(move |ev: InstanceStatusEvent| {
         if minimize_on_launch && ev.status == "running" {
-            if let Some(w) = app_st.get_webview_window("main") {
+            if let Some(w) = app_st.get_window("main") {
                 let _ = w.minimize();
             }
         }
@@ -2556,6 +2571,39 @@ async fn open_folder_in_os(app: AppHandle, path: String) -> AppResult<()> {
 }
 
 const BROWSER_CONTENT_LABEL: &str = "browser-content";
+const SPOTIFY_WEBVIEW_LABEL: &str = "spotify-player";
+const SPOTIFY_HOME_URL: &str = "https://open.spotify.com";
+
+pub fn parse_spotify_document_title(raw_title: &str) -> Option<(String, String)> {
+    let trimmed = raw_title.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let split = trimmed
+        .split_once(" \u{2022} ")
+        .or_else(|| trimmed.split_once(" \u{00B7} "))?;
+    let track = split.0.trim();
+    let artist = split.1.trim();
+    if track.is_empty() || artist.is_empty() || track.eq_ignore_ascii_case("Spotify") {
+        return None;
+    }
+    Some((track.to_string(), artist.to_string()))
+}
+
+fn shutdown_spotify_webview(
+    app: &AppHandle,
+    spotify_state: &Arc<std::sync::Mutex<SpotifyPlayerState>>,
+) -> SpotifyPlayerState {
+    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
+        let _ = wv.close();
+    }
+    let reset = SpotifyPlayerState::default();
+    if let Ok(mut guard) = spotify_state.lock() {
+        *guard = reset.clone();
+    }
+    let _ = app.emit("spotify-state-changed", reset.clone());
+    reset
+}
 
 pub fn normalize_browser_url(raw: &str) -> AppResult<tauri::Url> {
     let trimmed = raw.trim();
@@ -2877,6 +2925,256 @@ fn browser_get_url(app: AppHandle, state: State<'_, AppState>) -> AppResult<Stri
         .unwrap_or_else(|_| "https://modrinth.com".into()))
 }
 
+/// Opens or reveals the independent Spotify child WebView inside the main window.
+/// Hiding keeps background audio playing; closing frees 100% of WebView2 RAM.
+#[tauri::command]
+async fn open_spotify_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: Option<f64>,
+    y: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> AppResult<SpotifyPlayerState> {
+    if !state.storage.get_settings()?.spotify_enabled {
+        return Err(LauncherError::Validation(
+            "Spotify Music is disabled in Settings".into(),
+        ));
+    }
+
+    let main_win = app
+        .get_window("main")
+        .ok_or_else(|| LauncherError::Other("Main launcher window not found".into()))?;
+
+    let (bx, by, bw, bh) = {
+        let phys = main_win.inner_size().ok();
+        let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+        let fallback_w = phys
+            .map(|s| s.to_logical::<f64>(scale).width)
+            .unwrap_or(1340.0);
+        let fallback_h = phys
+            .map(|s| s.to_logical::<f64>(scale).height)
+            .unwrap_or(860.0);
+        let rw = width.unwrap_or(1040.0).max(320.0);
+        let rx = x.unwrap_or((fallback_w - rw).max(0.0)).max(0.0);
+        let ry = y.unwrap_or(106.0).max(0.0);
+        let rh = height.unwrap_or((fallback_h - ry).max(240.0)).max(200.0);
+        (rx, ry, rw, rh)
+    };
+    let zoom = spotify_zoom_for_width(bw);
+
+    if let Some(existing) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
+        let _ = existing.set_bounds(tauri::Rect {
+            position: tauri::Position::Logical(tauri::LogicalPosition::new(bx, by)),
+            size: tauri::Size::Logical(tauri::LogicalSize::new(bw, bh)),
+        });
+        let _ = existing.set_zoom(zoom);
+        let _ = existing.show();
+        let snap = {
+            let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
+            guard.active = true;
+            guard.visible = true;
+            guard.clone()
+        };
+        let _ = app.emit("spotify-state-changed", snap.clone());
+        return Ok(snap);
+    }
+
+    let target_url = tauri::Url::parse(SPOTIFY_HOME_URL)
+        .map_err(|e| LauncherError::Other(e.to_string()))?;
+    let app_title = app.clone();
+    let spotify_title_state = state.spotify_state.clone();
+    let app_win = app.clone();
+
+    let builder = tauri::WebviewBuilder::new(
+        SPOTIFY_WEBVIEW_LABEL,
+        WebviewUrl::External(target_url),
+    )
+    .on_navigation(|nav_url| matches!(nav_url.scheme(), "http" | "https" | "about"))
+    .on_new_window(move |req_url, _features| {
+        if matches!(req_url.scheme(), "http" | "https") {
+            let app_redir = app_win.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Some(wv) = app_redir.get_webview(SPOTIFY_WEBVIEW_LABEL) {
+                    let _ = wv.navigate(req_url);
+                }
+            });
+        }
+        tauri::webview::NewWindowResponse::Deny
+    })
+    .on_document_title_changed(move |_wv, title| {
+        let snap = {
+            let Ok(mut guard) = spotify_title_state.lock() else {
+                return;
+            };
+            guard.active = true;
+            if let Some((track, artist)) = parse_spotify_document_title(&title) {
+                guard.playing = true;
+                guard.track = track;
+                guard.artist = artist;
+            } else {
+                guard.playing = false;
+            }
+            guard.clone()
+        };
+        let _ = app_title.emit("spotify-state-changed", snap);
+    });
+
+    let child_wv = main_win
+        .add_child(
+            builder,
+            tauri::LogicalPosition::new(bx, by),
+            tauri::LogicalSize::new(bw, bh),
+        )
+        .map_err(|e| LauncherError::Other(format!("Failed to embed Spotify player: {e}")))?;
+    let _ = child_wv.set_zoom(zoom);
+
+    let snap = {
+        let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
+        guard.active = true;
+        guard.visible = true;
+        guard.clone()
+    };
+    let _ = app.emit("spotify-state-changed", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn hide_spotify_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<SpotifyPlayerState> {
+    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
+        let _ = wv.hide();
+    }
+    let snap = {
+        let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
+        guard.active = app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some();
+        guard.visible = false;
+        guard.clone()
+    };
+    let _ = app.emit("spotify-state-changed", snap.clone());
+    Ok(snap)
+}
+
+#[tauri::command]
+fn resize_spotify_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> AppResult<()> {
+    let is_visible = state
+        .spotify_state
+        .lock()
+        .map(|g| g.visible)
+        .unwrap_or(false);
+    if !is_visible {
+        return Ok(());
+    }
+    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
+        let w = width.max(260.0);
+        let _ = wv.set_bounds(tauri::Rect {
+            position: tauri::Position::Logical(tauri::LogicalPosition::new(x.max(0.0), y.max(0.0))),
+            size: tauri::Size::Logical(tauri::LogicalSize::new(w, height.max(180.0))),
+        });
+        let _ = wv.set_zoom(spotify_zoom_for_width(w));
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn close_spotify_player(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<SpotifyPlayerState> {
+    Ok(shutdown_spotify_webview(&app, &state.spotify_state))
+}
+
+#[tauri::command]
+fn spotify_control(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    action: String,
+) -> AppResult<SpotifyPlayerState> {
+    let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) else {
+        return Ok(shutdown_spotify_webview(&app, &state.spotify_state));
+    };
+    // shortcut: controls Spotify Web Player via stable data-testid buttons; update selectors if Spotify renames them.
+    match action.trim() {
+        "playpause" => {
+            wv.eval(
+                r#"(() => {
+                    const btn = document.querySelector('[data-testid="control-button-playpause"]')
+                      || document.querySelector('button[aria-label="Play"], button[aria-label="Pause"]');
+                    if (btn) btn.click();
+                })();"#,
+            )
+            .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        "next" => {
+            wv.eval(
+                r#"(() => {
+                    const btn = document.querySelector('[data-testid="control-button-skip-forward"]');
+                    if (btn) btn.click();
+                })();"#,
+            )
+            .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        "prev" => {
+            wv.eval(
+                r#"(() => {
+                    const btn = document.querySelector('[data-testid="control-button-skip-back"]');
+                    if (btn) btn.click();
+                })();"#,
+            )
+            .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        "back" => {
+            wv.eval("window.history.back();")
+                .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        "reload" => {
+            wv.reload()
+                .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        "home" => {
+            let home = tauri::Url::parse(SPOTIFY_HOME_URL)
+                .map_err(|e| LauncherError::Other(e.to_string()))?;
+            wv.navigate(home)
+                .map_err(|e| LauncherError::Other(e.to_string()))?;
+        }
+        other => {
+            return Err(LauncherError::Validation(format!(
+                "Unsupported Spotify control action: {other}"
+            )));
+        }
+    }
+    let snap = state
+        .spotify_state
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    Ok(snap)
+}
+
+#[tauri::command]
+fn get_spotify_state(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> AppResult<SpotifyPlayerState> {
+    let exists = app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some();
+    let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
+    if !exists {
+        *guard = SpotifyPlayerState::default();
+    } else {
+        guard.active = true;
+    }
+    Ok(guard.clone())
+}
+
 #[tauri::command]
 async fn open_external_url(app: AppHandle, url: String) -> AppResult<()> {
     let trimmed = url.trim();
@@ -2891,15 +3189,23 @@ async fn open_external_url(app: AppHandle, url: String) -> AppResult<()> {
     Ok(())
 }
 
+fn spotify_zoom_for_width(width: f64) -> f64 {
+    if width < 1040.0 {
+        (width / 1040.0).clamp(0.76, 1.0)
+    } else {
+        1.0
+    }
+}
+
 #[tauri::command]
-fn window_minimize(window: tauri::WebviewWindow) -> AppResult<()> {
+fn window_minimize(window: tauri::Window) -> AppResult<()> {
     window
         .minimize()
         .map_err(|e| LauncherError::Other(e.to_string()))
 }
 
 #[tauri::command]
-fn window_toggle_maximize(window: tauri::WebviewWindow) -> AppResult<bool> {
+fn window_toggle_maximize(window: tauri::Window) -> AppResult<bool> {
     let max = window
         .is_maximized()
         .map_err(|e| LauncherError::Other(e.to_string()))?;
@@ -2917,14 +3223,14 @@ fn window_toggle_maximize(window: tauri::WebviewWindow) -> AppResult<bool> {
 }
 
 #[tauri::command]
-fn window_is_maximized(window: tauri::WebviewWindow) -> AppResult<bool> {
+fn window_is_maximized(window: tauri::Window) -> AppResult<bool> {
     window
         .is_maximized()
         .map_err(|e| LauncherError::Other(e.to_string()))
 }
 
 #[tauri::command]
-fn window_close(window: tauri::WebviewWindow) -> AppResult<()> {
+fn window_close(window: tauri::Window) -> AppResult<()> {
     window
         .close()
         .map_err(|e| LauncherError::Other(e.to_string()))
@@ -2964,6 +3270,7 @@ pub fn run() {
     });
 
     let browser_url = Arc::new(std::sync::Mutex::new("https://modrinth.com".to_string()));
+    let spotify_state = Arc::new(std::sync::Mutex::new(SpotifyPlayerState::default()));
     let app_state = AppState {
         storage,
         http,
@@ -2973,6 +3280,7 @@ pub fn run() {
         gpus_cache,
         discord_rpc,
         browser_url,
+        spotify_state,
         hardware,
     };
 
@@ -3009,7 +3317,7 @@ pub fn run() {
             let _tray = tray_builder
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => {
-                        if let Some(w) = app.get_webview_window("main") {
+                        if let Some(w) = app.get_window("main") {
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
@@ -3018,6 +3326,7 @@ pub fn run() {
                     "quit" => {
                         if let Some(st) = app.try_state::<AppState>() {
                             st.discord_rpc.clear();
+                            shutdown_spotify_webview(app, &st.spotify_state);
                         }
                         app.exit(0);
                     }
@@ -3025,7 +3334,7 @@ pub fn run() {
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::DoubleClick { .. } = event {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
+                        if let Some(w) = tray.app_handle().get_window("main") {
                             let _ = w.unminimize();
                             let _ = w.show();
                             let _ = w.set_focus();
@@ -3053,6 +3362,7 @@ pub fn run() {
                                 if let Some(bw) = window.app_handle().get_webview(BROWSER_CONTENT_LABEL) {
                                     let _ = bw.close();
                                 }
+                                shutdown_spotify_webview(window.app_handle(), &st.spotify_state);
                             }
                         }
                     }
@@ -3180,6 +3490,12 @@ pub fn run() {
             browser_forward,
             browser_reload,
             browser_get_url,
+            open_spotify_player,
+            hide_spotify_player,
+            resize_spotify_player,
+            close_spotify_player,
+            spotify_control,
+            get_spotify_state,
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
@@ -3214,5 +3530,26 @@ mod tests {
         assert!(normalize_browser_url("javascript:alert(1)").is_err());
         assert!(normalize_browser_url("data:text/html,<script>alert(1)</script>").is_err());
         assert!(normalize_browser_url("file:///C:/Windows/System32").is_err());
+    }
+
+    #[test]
+    fn parses_spotify_now_playing_titles() {
+        assert_eq!(
+            parse_spotify_document_title("Blinding Lights \u{2022} The Weeknd"),
+            Some(("Blinding Lights".into(), "The Weeknd".into()))
+        );
+        assert_eq!(
+            parse_spotify_document_title("Sweden \u{00B7} C418"),
+            Some(("Sweden".into(), "C418".into()))
+        );
+        assert_eq!(
+            parse_spotify_document_title("Spotify \u{2013} Web Player: Music for everyone"),
+            None
+        );
+        assert_eq!(
+            parse_spotify_document_title("Chill Mix - playlist by Spotify | Spotify"),
+            None
+        );
+        assert_eq!(parse_spotify_document_title(""), None);
     }
 }

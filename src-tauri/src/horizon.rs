@@ -501,11 +501,16 @@ pub fn build_horizon_client_args(
     }
     if use_msa_session {
         args.push("--session-stdin".into());
-    } else if quick_play_server.is_some() {
-        args.push("--name".into());
-        args.push(player_name.trim().to_string());
     } else {
-        args.push("--developer-single-player".into());
+        // Use Horizon's native offline multiplayer name so offline accounts can join
+        // singleplayer, LAN, and offline-mode (online-mode=false) servers.
+        let clean_name = player_name.trim();
+        args.push("--name".into());
+        args.push(if clean_name.is_empty() {
+            "Player".into()
+        } else {
+            clean_name.to_string()
+        });
     }
     if let Some(srv) = quick_play_server.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--quickPlayMultiplayer".into());
@@ -1748,6 +1753,9 @@ pub async fn launch_horizon_instance(
         .stdin(if use_msa { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !use_msa {
+        cmd.env_remove("HORIZON_SESSION_FILE");
+    }
     apply_gpu_env_vars(&mut cmd, gpu_mode);
     #[cfg(windows)]
     {
@@ -2058,7 +2066,9 @@ mod tests {
             None,
         );
         assert!(off_sp.iter().any(|a| a == "--fullscreen"));
-        assert!(off_sp.iter().any(|a| a == "--developer-single-player"));
+        assert!(off_sp.iter().any(|a| a == "--name"));
+        assert!(off_sp.iter().any(|a| a == "OfflineHero"));
+        assert!(!off_sp.iter().any(|a| a == "--developer-single-player"));
         assert!(!off_sp.iter().any(|a| a == "--session-stdin"));
 
         let off_mp = build_horizon_client_args(

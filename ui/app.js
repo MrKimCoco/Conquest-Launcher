@@ -118,10 +118,17 @@ const state = {
   bgParallaxDraft: true,
   bgDimDraft: 56,
   bgBlurDraft: 0,
-  dockAutoHideDraft: true,
+  dockAutoHideDraft: false,
   railHoldEnabledDraft: true,
   railHoldMsDraft: 1800,
   bgPresetDraft: "",
+  spotify: {
+    active: false,
+    visible: false,
+    playing: false,
+    track: "",
+    artist: "",
+  },
   activeView: "play",
   playShelfTab: "modpacks",
   commandProfileId: null,
@@ -345,6 +352,7 @@ function applyTranslations() {
 
 function openModal(id) {
   if (state.browserMounted) unmountEmbeddedBrowser();
+  if (state.spotify?.visible) hideSpotifyDrawer(false);
   if (id === "add-account-modal") {
     const preview = el("offline-preview-head");
     if (preview) preview.src = renderFallbackPlayerHead(el("offline-username-input")?.value || "Player");
@@ -419,10 +427,16 @@ function applyAppearance(cfg = {}) {
     setView("play");
   }
 
+  const spotifyEnabled = cfg.spotifyEnabled !== false;
+  el("spotify-titlebar-wrap")?.classList.toggle("hidden", !spotifyEnabled);
+  if (!spotifyEnabled && (state.spotify?.active || state.spotify?.visible)) {
+    powerOffSpotify(true);
+  }
+
   const dimPct = Math.min(88, Math.max(10, Number(cfg.bgDim ?? 56)));
   const blurPx = Math.min(18, Math.max(0, Number(cfg.bgBlur ?? 0)));
   const parallaxOn = cfg.bgParallaxEnabled !== false;
-  const dockAutoHide = cfg.dockAutoHide !== false;
+  const dockAutoHide = Boolean(cfg.dockAutoHide);
   const holdMs = Math.min(3000, Math.max(400, Number(cfg.railHoldMs ?? 1800)));
   rootStyle.setProperty("--bg-dim-alpha", (dimPct / 100).toFixed(2));
   rootStyle.setProperty("--bg-blur-px", `${blurPx}px`);
@@ -1025,6 +1039,149 @@ async function openUrlInBrowser(url) {
 }
 
 // =========================================================
+// Built-in Spotify Music Drawer & Live Titlebar Mini Player
+// =========================================================
+
+function applySpotifyState(next) {
+  if (!next || typeof next !== "object") return;
+  state.spotify = {
+    active: Boolean(next.active),
+    visible: Boolean(next.visible),
+    playing: Boolean(next.playing),
+    track: String(next.track || ""),
+    artist: String(next.artist || ""),
+  };
+  const s = state.spotify;
+  const launchBtn = el("spotify-launch-btn");
+  const miniBar = el("spotify-mini-bar");
+  const trackEl = el("spotify-mini-track");
+  const toggleBtn = el("spotify-mini-toggle-btn");
+  const playIcon = el("spotify-icon-play");
+  const pauseIcon = el("spotify-icon-pause");
+  const playPauseBtn = el("spotify-mini-playpause");
+  const drawerSub = el("spotify-drawer-sub");
+  const layer = el("spotify-drawer-layer");
+
+  launchBtn?.classList.toggle("hidden", s.active);
+  miniBar?.classList.toggle("hidden", !s.active);
+  miniBar?.classList.toggle("is-playing", s.playing);
+  miniBar?.classList.toggle("is-drawer-open", s.visible);
+  layer?.classList.toggle("hidden", !s.visible);
+
+  const label = s.track || (s.playing ? "Playing Spotify" : "Spotify Ready");
+  const fullDesc = s.track
+    ? s.artist
+      ? `${s.track} by ${s.artist}`
+      : s.track
+    : "Music plays in background when hidden";
+
+  if (trackEl) trackEl.textContent = label;
+  if (toggleBtn) toggleBtn.title = s.visible ? `Hide Spotify · ${fullDesc}` : `Open Spotify · ${fullDesc}`;
+  if (drawerSub) drawerSub.textContent = fullDesc;
+
+  playIcon?.classList.toggle("hidden", s.playing);
+  pauseIcon?.classList.toggle("hidden", !s.playing);
+  if (playPauseBtn) {
+    playPauseBtn.title = s.playing ? "Pause" : "Play";
+    playPauseBtn.setAttribute("aria-label", s.playing ? "Pause" : "Play");
+  }
+}
+
+async function syncSpotifyBounds() {
+  if (!state.spotify?.visible) return;
+  const stage = el("spotify-webview-stage");
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  if (rect.width < 200 || rect.height < 160) return;
+  try {
+    await invoke("resize_spotify_player", {
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+    });
+  } catch {}
+}
+
+async function openSpotifyDrawer() {
+  if (state.settings?.spotifyEnabled === false) {
+    showToast("Enable Spotify Music in Settings first", "err");
+    return;
+  }
+  el("downloads-popover")?.classList.add("hidden");
+  el("account-popover")?.classList.add("hidden");
+  if (state.browserMounted) unmountEmbeddedBrowser();
+
+  const layer = el("spotify-drawer-layer");
+  layer?.classList.remove("hidden");
+  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+  const stage = el("spotify-webview-stage");
+  if (!stage) return;
+  const rect = stage.getBoundingClientRect();
+  try {
+    const snap = await invoke("open_spotify_player", {
+      x: Math.round(rect.left),
+      y: Math.round(rect.top),
+      width: Math.max(320, Math.round(rect.width)),
+      height: Math.max(200, Math.round(rect.height)),
+    });
+    applySpotifyState(snap);
+  } catch (err) {
+    layer?.classList.add("hidden");
+    showToast(err, "err");
+  }
+}
+
+async function hideSpotifyDrawer(remountBrowserIfNeeded = true) {
+  el("spotify-drawer-layer")?.classList.add("hidden");
+  try {
+    const snap = await invoke("hide_spotify_player");
+    applySpotifyState(snap);
+  } catch {
+    applySpotifyState({ ...state.spotify, visible: false });
+  }
+  if (
+    remountBrowserIfNeeded &&
+    state.activeView === "browser" &&
+    !document.querySelector(".modal-backdrop:not(.hidden)")
+  ) {
+    requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
+  }
+}
+
+async function powerOffSpotify(silent = false) {
+  el("spotify-drawer-layer")?.classList.add("hidden");
+  try {
+    const snap = await invoke("close_spotify_player");
+    applySpotifyState(snap);
+  } catch {
+    applySpotifyState({ active: false, visible: false, playing: false, track: "", artist: "" });
+  }
+  if (state.activeView === "browser" && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+    requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
+  }
+  if (!silent) showToast("Spotify turned off", "ok");
+}
+
+async function sendSpotifyControl(action) {
+  if (!state.spotify?.active) {
+    await openSpotifyDrawer();
+    return;
+  }
+  if (action === "playpause" && !state.spotify.playing && !state.spotify.track && !state.spotify.visible) {
+    await openSpotifyDrawer();
+    return;
+  }
+  try {
+    const snap = await invoke("spotify_control", { action });
+    if (snap) applySpotifyState(snap);
+  } catch (err) {
+    showToast(err, "err");
+  }
+}
+
+// =========================================================
 // Sidebar Recent Profiles, Right-Click Context Menu & View Routing
 // =========================================================
 
@@ -1132,6 +1289,9 @@ function setView(viewName) {
   state.activeView = viewName;
   if (prev === "browser" && viewName !== "browser") {
     unmountEmbeddedBrowser();
+  }
+  if (viewName === "browser" && state.spotify?.visible) {
+    hideSpotifyDrawer(false);
   }
   el("main-pane")?.classList.toggle("browser-active", viewName === "browser");
   for (const sec of ["view-play", "view-profiles", "view-instance-detail", "view-modhub", "view-project-detail", "view-skins", "view-friends", "view-browser"]) {
@@ -4345,7 +4505,7 @@ function populateSettingsModal() {
   state.bgParallaxDraft = s.bgParallaxEnabled !== false;
   state.bgDimDraft = Number(s.bgDim ?? 56);
   state.bgBlurDraft = Number(s.bgBlur ?? 0);
-  state.dockAutoHideDraft = s.dockAutoHide !== false;
+  state.dockAutoHideDraft = Boolean(s.dockAutoHide);
   state.railHoldEnabledDraft = s.railHoldEnabled !== false;
   state.railHoldMsDraft = Number(s.railHoldMs ?? 1800);
   state.bgPresetDraft = s.customBgFile || "";
@@ -4369,6 +4529,7 @@ function populateSettingsModal() {
   if (el("set-privacy-share-server")) el("set-privacy-share-server").checked = s.privacyShareServer !== false;
   if (el("set-preferred-browser")) el("set-preferred-browser").value = s.preferredBrowser || "auto";
   if (el("set-auto-check-updates")) el("set-auto-check-updates").checked = s.launcherAutoCheckUpdates !== false;
+  if (el("set-spotify-enabled")) el("set-spotify-enabled").checked = s.spotifyEnabled !== false;
   if (el("set-social-api-url")) el("set-social-api-url").value = s.socialApiUrl || "";
 
   syncAppearanceModalSelections();
@@ -5011,6 +5172,7 @@ async function boot() {
     e.stopPropagation();
     const pop = el("downloads-popover");
     const wasHidden = pop?.classList.contains("hidden");
+    if (wasHidden && state.spotify?.visible) hideSpotifyDrawer(false);
     el("account-popover")?.classList.add("hidden");
     pop?.classList.toggle("hidden", !wasHidden);
   });
@@ -5027,6 +5189,7 @@ async function boot() {
     if (e.key === "Escape") {
       el("downloads-popover")?.classList.add("hidden");
       el("account-popover")?.classList.add("hidden");
+      if (state.spotify?.visible) hideSpotifyDrawer();
     }
   });
 
@@ -6040,6 +6203,7 @@ async function boot() {
   // Account Switcher & Popover
   el("sidebar-account-btn").addEventListener("click", () => {
     const isNowHidden = el("account-popover").classList.toggle("hidden");
+    if (!isNowHidden && state.spotify?.visible) hideSpotifyDrawer(false);
     document.querySelector(".sidebar")?.classList.toggle("popover-open", !isNowHidden);
   });
   el("popover-add-account-btn").addEventListener("click", () => {
@@ -6888,7 +7052,7 @@ async function boot() {
       bgParallaxEnabled: el("set-bg-parallax") ? el("set-bg-parallax").checked : true,
       bgDim: el("set-bg-dim") ? Number(el("set-bg-dim").value) : 56,
       bgBlur: el("set-bg-blur") ? Number(el("set-bg-blur").value) : 0,
-      dockAutoHide: el("set-dock-auto-hide") ? el("set-dock-auto-hide").checked : true,
+      dockAutoHide: el("set-dock-auto-hide") ? el("set-dock-auto-hide").checked : false,
       railHoldEnabled: el("set-rail-hold-enabled") ? el("set-rail-hold-enabled").checked : true,
       railHoldMs: el("set-rail-hold-ms") ? Number(el("set-rail-hold-ms").value) : 1800,
       customBgFile: state.bgPresetDraft !== undefined ? state.bgPresetDraft : (state.settings?.customBgFile || ""),
@@ -6910,6 +7074,7 @@ async function boot() {
       maxConcurrentDownloads: Number(el("set-concurrency").value) || 12,
       preferredBrowser: el("set-preferred-browser")?.value || "auto",
       launcherAutoCheckUpdates: el("set-auto-check-updates") ? el("set-auto-check-updates").checked : true,
+      spotifyEnabled: el("set-spotify-enabled") ? el("set-spotify-enabled").checked : true,
       socialApiUrl: (el("set-social-api-url")?.value || "").trim(),
     };
     try {
@@ -6989,6 +7154,14 @@ async function boot() {
     try {
       const max = await invoke("window_toggle_maximize");
       syncWindowMaxIcon(max);
+      requestAnimationFrame(() => {
+        syncEmbeddedBrowserBounds();
+        syncSpotifyBounds();
+      });
+      setTimeout(() => {
+        syncEmbeddedBrowserBounds();
+        syncSpotifyBounds();
+      }, 120);
     } catch {}
   });
   el("win-close-btn").addEventListener("click", () => {
@@ -7059,10 +7232,12 @@ async function boot() {
   let resizeSyncTimer = null;
   window.addEventListener("resize", () => {
     syncEmbeddedBrowserBounds();
+    syncSpotifyBounds();
     clearTimeout(resizeSyncTimer);
     resizeSyncTimer = setTimeout(() => {
       invoke("window_is_maximized").then(syncWindowMaxIcon).catch(() => {});
       syncEmbeddedBrowserBounds();
+      syncSpotifyBounds();
     }, 100);
   });
 
@@ -7075,7 +7250,40 @@ async function boot() {
         if (el("eb-url-input")) el("eb-url-input").value = nextUrl;
       }
     }).catch(() => {});
+    tauriEvent.listen("spotify-state-changed", (e) => {
+      if (e?.payload) applySpotifyState(e.payload);
+    }).catch(() => {});
   }
+
+  // Built-in Spotify Drawer & Mini Player Controls
+  el("spotify-launch-btn")?.addEventListener("click", () => openSpotifyDrawer());
+  el("spotify-mini-toggle-btn")?.addEventListener("click", () => {
+    if (state.spotify?.visible) hideSpotifyDrawer();
+    else openSpotifyDrawer();
+  });
+  el("spotify-mini-prev")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    sendSpotifyControl("prev");
+  });
+  el("spotify-mini-playpause")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    sendSpotifyControl("playpause");
+  });
+  el("spotify-mini-next")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    sendSpotifyControl("next");
+  });
+  el("spotify-mini-power-btn")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    powerOffSpotify();
+  });
+  el("spotify-drawer-backdrop")?.addEventListener("click", () => hideSpotifyDrawer());
+  el("spotify-drawer-hide")?.addEventListener("click", () => hideSpotifyDrawer());
+  el("spotify-drawer-power")?.addEventListener("click", () => powerOffSpotify());
+  el("spotify-drawer-back")?.addEventListener("click", () => sendSpotifyControl("back"));
+  el("spotify-drawer-reload")?.addEventListener("click", () => sendSpotifyControl("reload"));
+  el("spotify-drawer-home")?.addEventListener("click", () => sendSpotifyControl("home"));
+  invoke("get_spotify_state").then((snap) => { if (snap) applySpotifyState(snap); }).catch(() => {});
   el("eb-back-btn")?.addEventListener("click", () => invoke("browser_back").catch(() => {}));
   el("eb-forward-btn")?.addEventListener("click", () => invoke("browser_forward").catch(() => {}));
   el("eb-reload-btn")?.addEventListener("click", () => invoke("browser_reload").catch(() => {}));
