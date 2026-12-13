@@ -1,0 +1,17 @@
+{
+  "name": "conquest-launcher",
+  "version": "2.4.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  },
+  "dependencies": {
+    "skinview3d": "^3.4.2"
+  }
+}

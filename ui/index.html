@@ -1,0 +1,1471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Conquest Launcher</title>
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" />
+  <link rel="stylesheet" href="theme.css" />
+</head>
+<body data-theme="dark">
+  <!-- Custom Wallpaper / Animated GIF + Dynamic Parallax Stage -->
+  <div id="conquest-bg-stage" class="conquest-bg-stage" aria-hidden="true">
+    <img id="conquest-bg-media" class="conquest-bg-media hidden" alt="" decoding="async" />
+    <div class="conquest-bg-scrim"></div>
+  </div>
+
+  <!-- ConquestMC Startup Intro Overlay -->
+  <div id="conquest-intro-overlay" class="conquest-intro-overlay hidden" title="Click to skip">
+    <div class="conquest-intro-crest-wrap">
+      <div class="conquest-intro-ring"></div>
+      <img class="conquest-intro-crest" src="assets/server-icon.png" alt="ConquestMC" />
+    </div>
+    <div class="conquest-intro-bar"></div>
+  </div>
+
+  <div class="app-frame">
+    <!-- Slim Top Status Bar (Approach A) -->
+    <header id="app-titlebar" class="app-titlebar" data-tauri-drag-region>
+      <div class="titlebar-brand" data-tauri-drag-region>
+        <img class="titlebar-crest" src="assets/server-icon.png" alt="ConquestMC" />
+      </div>
+
+      <div class="titlebar-spacer" data-tauri-drag-region></div>
+
+      <div class="titlebar-actions">
+        <!-- Downloads Trigger + Anchored Popover -->
+        <div class="downloads-trigger-wrap">
+          <button type="button" id="downloads-trigger-btn" class="downloads-trigger-btn" title="Downloads" aria-label="Downloads">
+            <span id="downloads-active-dot" class="downloads-dot hidden"></span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+            <span id="downloads-trigger-label">Downloads</span>
+          </button>
+          <div id="downloads-popover" class="downloads-popover hidden">
+            <div class="downloads-popover-head">
+              <strong>Downloads</strong>
+              <button type="button" id="downloads-popover-close" class="btn btn-ghost btn-sm">✕</button>
+            </div>
+            <div id="sidebar-tasks-box" class="sidebar-tasks-wrap hidden" style="display: grid; gap: 8px;"></div>
+            <div id="downloads-empty-note" class="downloads-empty-note">No active downloads</div>
+          </div>
+        </div>
+
+        <button type="button" id="titlebar-update-btn" class="update-pill-btn hidden" title="Install new version">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+          <span id="titlebar-update-label">Update</span>
+        </button>
+
+        <!-- Account Chip + Popover -->
+        <div class="account-trigger-wrap">
+          <button type="button" id="sidebar-account-btn" class="account-pill account-card">
+            <span class="head-wrap" style="flex-shrink: 0;">
+              <img id="sidebar-account-head" class="player-head head-md" alt="Player Head" />
+              <span id="sidebar-account-dot" class="status-dot-online hidden"></span>
+            </span>
+            <div class="account-pill-info">
+              <strong id="sidebar-account-name">No Account</strong>
+              <span id="sidebar-account-kind">Click to sign in</span>
+            </div>
+            <svg style="flex-shrink: 0;" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+
+          <div id="account-popover" class="account-popover hidden">
+            <div id="popover-active-area"></div>
+            <div id="popover-other-divider" class="popover-divider hidden" data-i18n="otherAccounts">Other Accounts</div>
+            <div id="popover-other-list" class="popover-list hidden"></div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border-top: 1px solid var(--border); padding-top: 8px;">
+              <button type="button" id="popover-add-account-btn" class="btn btn-primary btn-sm" data-i18n="addAccountBtn">Add Account</button>
+              <button type="button" id="popover-manage-accounts-btn" class="btn btn-secondary btn-sm" data-i18n="manageAccountsBtn">Manage</button>
+            </div>
+          </div>
+        </div>
+
+        <button type="button" id="titlebar-support-btn" class="titlebar-pill titlebar-pill-crimson" title="Support ConquestMC">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+          <span data-i18n="tbSupport">Support</span>
+        </button>
+
+        <button type="button" id="titlebar-settings-btn" class="titlebar-icon-btn" title="Settings" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+        </button>
+
+        <span class="titlebar-divider" aria-hidden="true"></span>
+
+        <div class="win-controls">
+          <button type="button" id="win-min-btn" class="win-btn" aria-label="Minimize">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="1" y1="6" x2="11" y2="6"/></svg>
+          </button>
+          <button type="button" id="win-max-btn" class="win-btn" aria-label="Maximize">
+            <svg id="win-max-icon" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="1.5" width="9" height="9" rx="1"/></svg>
+            <svg id="win-restore-icon" class="hidden" width="11" height="11" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><rect x="1.5" y="3.5" width="7" height="7" rx="1"/><path d="M3.5 3.5V2a.5.5 0 0 1 .5-.5h6a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-.5.5H8.5"/></svg>
+          </button>
+          <button type="button" id="win-close-btn" class="win-btn win-btn-close" aria-label="Close">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.5"><line x1="2" y1="2" x2="10" y2="10"/><line x1="10" y1="2" x2="2" y2="10"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="app-shell">
+      <div id="sidebar-recent-list" class="hidden" aria-hidden="true"></div>
+
+      <!-- Main Stage -->
+      <main id="main-pane" class="main-pane">
+        <!-- View 1: Play Command Stage -->
+        <section id="view-play">
+          <div class="play-shell-layout">
+            <aside id="play-profiles-rail-col" class="play-profiles-rail-col" aria-label="Profiles">
+              <div class="play-rail-header">
+                <span class="play-rail-caption" data-i18n="profilesTitle">Profiles</span>
+                <button type="button" id="play-all-profiles-btn" class="play-rail-all-btn" title="All Profiles" aria-label="All Profiles">
+                  <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+                </button>
+              </div>
+              <button type="button" id="play-rail-up-btn" class="play-rail-scroll-btn hidden" aria-label="Scroll profiles up">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="18 15 12 9 6 15"/></svg>
+              </button>
+              <div id="play-rail-viewport" class="play-rail-viewport">
+                <div id="play-profiles-strip" class="play-rail-list"></div>
+              </div>
+              <button type="button" id="play-rail-down-btn" class="play-rail-scroll-btn hidden" aria-label="Scroll profiles down">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+              </button>
+            </aside>
+
+            <div class="play-main-column">
+              <div id="play-greeting-bar" class="play-greeting-bar"></div>
+
+              <div class="play-stage-grid">
+                <div id="play-command-deck" class="play-command-deck-wrap"></div>
+
+                <aside class="card play-playtime-panel">
+                  <div class="playtime-panel-head">
+                    <div>
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                        <h2 data-i18n="playtimeTitle">Playtime</h2>
+                        <span class="conquest-pill" id="pt-profile-badge">
+                          <span data-i18n="playtimeProfileLbl">This Profile</span>:
+                          <strong id="pt-profile-total">0m</strong>
+                        </span>
+                      </div>
+                      <span class="subtext" style="font-size: 12px;" data-i18n="last7Days">Last 7 days</span>
+                    </div>
+                    <strong id="pt-total-badge" class="playtime-7d-total">0m</strong>
+                  </div>
+                  <div id="home-playtime-chart" class="playtime-radial-chart"></div>
+                  <div class="pt-stats-row">
+                    <div class="pt-stat"><strong id="pt-avg">0m</strong><span data-i18n="avgSession">Avg Session</span></div>
+                    <div class="pt-stat"><strong id="pt-longest">0m</strong><span data-i18n="longestSession">Longest</span></div>
+                    <div class="pt-stat"><strong id="pt-days">0 of 7</strong><span data-i18n="daysPlayed">Days Played</span></div>
+                  </div>
+                </aside>
+              </div>
+
+              <div class="play-library-row">
+                <div class="play-shelf-block">
+                  <div class="section-bar" style="margin-bottom: 12px;">
+                    <h2 data-i18n="playRecentWorlds">Recent Worlds</h2>
+                    <button type="button" id="play-manage-worlds-btn" class="btn btn-ghost btn-sm" data-i18n="playAllWorlds">Manage Worlds →</button>
+                  </div>
+                  <div id="play-recent-worlds" class="play-worlds-strip"></div>
+                </div>
+              </div>
+
+              <div class="card patch-notes-feed-card">
+                <div class="section-bar" style="margin-bottom: 12px;">
+                  <div>
+                    <h2 data-i18n="patchNotesTitle">Minecraft Patch Notes</h2>
+                    <span class="subtext" style="font-size: 12.5px;" data-i18n="patchNotesFeedSub">Latest Minecraft releases, snapshots and ConquestMC updates</span>
+                  </div>
+                  <button type="button" id="home-refresh-news-btn" class="btn btn-ghost btn-sm" data-i18n="btnRefresh">Refresh</button>
+                </div>
+                <div id="home-news-list" class="news-feed-list"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 2: Profiles Library -->
+        <section id="view-profiles" class="hidden">
+          <div class="view-head">
+            <div>
+              <h1 data-i18n="profilesTitle">Profiles</h1>
+              <p class="subtext" data-i18n="profilesSub">Select any profile card to manage mods, worlds, screenshots, logs and settings.</p>
+            </div>
+            <div class="actions-row">
+              <button type="button" id="open-import-pack-btn" class="btn btn-secondary" data-i18n="btnImportPack">Import Modpack</button>
+              <button type="button" id="open-new-inst-btn" class="btn btn-primary" data-i18n="btnNewProfile">New Profile</button>
+            </div>
+          </div>
+
+          <div class="toolbar-row">
+            <input type="text" id="inst-search-input" class="input" style="max-width: 380px;" placeholder="Search profiles..." />
+          </div>
+
+          <div id="instances-grid" class="grid-3"></div>
+          <div id="instances-empty" class="card hidden" style="text-align: center; padding: 48px 20px;">
+            <h3 style="margin: 0 0 8px;" data-i18n="emptyProfilesTitle">No Profiles Found</h3>
+            <p class="subtext" style="margin: 0 auto 18px; max-width: 460px;" data-i18n="emptyProfilesDesc">Create a new Minecraft profile or import an existing modpack archive.</p>
+            <div class="actions-row" style="justify-content: center;">
+              <button type="button" class="btn btn-primary" id="empty-new-inst-btn" data-i18n="btnNewProfile">New Profile</button>
+              <button type="button" class="btn btn-secondary" id="empty-import-btn" data-i18n="btnImportPack">Import Modpack</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 3: Profile Detail -->
+        <section id="view-instance-detail" class="hidden">
+          <div class="view-head">
+            <div style="display: flex; align-items: center; gap: 14px; min-width: 0;">
+              <button type="button" id="detail-icon-change-btn" class="icon-trigger-btn" title="Change Icon">
+                <img id="detail-icon-img" alt="Profile Icon" />
+              </button>
+              <div style="min-width: 0;">
+                <button type="button" id="back-to-library-btn" class="btn btn-ghost btn-sm" style="margin-bottom: 4px; padding-left: 4px;" data-i18n="backToProfiles">← Back to Profiles</button>
+                <h1 id="detail-title">Profile Name</h1>
+                <div class="instance-meta" id="detail-badges" style="margin-top: 6px;"></div>
+              </div>
+            </div>
+            <div class="actions-row">
+              <span class="badge" id="detail-status-badge">Ready</span>
+              <button type="button" id="detail-play-btn" class="btn btn-primary" data-i18n="btnPlay">Play</button>
+              <button type="button" id="detail-stop-btn" class="btn btn-danger hidden" data-i18n="btnStop">Stop</button>
+              <div id="detail-more-wrap" class="dropdown-wrap">
+                <button type="button" id="detail-more-btn" class="btn btn-secondary btn-sm">
+                  <span data-i18n="btnMoreActions">Actions</span>
+                  <span>▾</span>
+                </button>
+                <div id="detail-more-menu" class="dropdown-menu hidden">
+                  <button type="button" id="detail-folder-btn" class="dropdown-item" data-i18n="btnOpenFolder">Open Folder</button>
+                  <button type="button" id="detail-duplicate-btn" class="dropdown-item" data-i18n="btnDuplicate">Duplicate</button>
+                  <button type="button" id="detail-repair-btn" class="dropdown-item" data-i18n="btnRepair">Repair</button>
+                  <button type="button" id="detail-export-btn" class="dropdown-item" data-i18n="btnExport">Export</button>
+                  <div class="dropdown-divider"></div>
+                  <button type="button" id="detail-delete-btn" class="dropdown-item dropdown-item-danger" data-i18n="btnDelete">Delete</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <button type="button" id="tab-horizon-nightly-btn" class="tab-btn hidden" data-detail-tab="horizon">Nightly Builds</button>
+            <button type="button" id="tab-detail-mods-btn" class="tab-btn active" data-detail-tab="mods" data-i18n="tabMods">Mods</button>
+            <button type="button" id="tab-detail-rp-btn" class="tab-btn" data-detail-tab="resourcepacks" data-i18n="tabResourcePacks">Resource Packs</button>
+            <button type="button" id="tab-detail-shaders-btn" class="tab-btn" data-detail-tab="shaderpacks" data-i18n="tabShaders">Shaders</button>
+            <button type="button" id="tab-detail-dp-btn" class="tab-btn" data-detail-tab="datapacks" data-i18n="tabDataPacks">Data Packs</button>
+            <button type="button" class="tab-btn" data-detail-tab="worlds" data-i18n="tabWorlds">Worlds</button>
+            <button type="button" class="tab-btn" data-detail-tab="screenshots" data-i18n="tabScreenshots">Screenshots</button>
+            <button type="button" class="tab-btn" data-detail-tab="console" data-i18n="tabConsole">Console</button>
+            <button type="button" id="tab-inst-settings-btn" class="tab-btn" data-detail-tab="settings" data-i18n="tabProfileSettings">Settings</button>
+          </div>
+
+          <div id="detail-horizon-panel" class="card hidden">
+            <div class="horizon-panel-head">
+              <div class="horizon-panel-summary">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                  <h2 style="margin: 0;">Horizon Rust Nightly Builds</h2>
+                  <span id="horizon-update-pill" class="badge badge-crimson hidden">Update Available</span>
+                </div>
+                <p id="horizon-detail-status-line" class="subtext" style="margin: 4px 0 0;">Checking GitHub nightly builds from horizon-rust/horizon...</p>
+              </div>
+              <div class="actions-row">
+                <button type="button" id="horizon-refresh-releases-btn" class="btn btn-secondary btn-sm">Check Updates</button>
+                <button type="button" id="horizon-update-latest-btn" class="btn btn-primary btn-sm">Update Latest Nightly</button>
+              </div>
+            </div>
+
+            <div class="horizon-hook-card">
+              <div class="horizon-hook-info">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <strong>Official Minecraft Hook</strong>
+                  <span id="horizon-mc-hook-badge" class="badge">Scanning...</span>
+                </div>
+                <span id="horizon-mc-hook-path" class="subtext mono" style="margin: 2px 0 0;">Searching for Official Minecraft 26.3 installation on this PC...</span>
+              </div>
+              <div class="actions-row">
+                <button type="button" id="horizon-pick-mc-btn" class="btn btn-secondary btn-sm">Choose Folder</button>
+                <button type="button" id="horizon-prepare-btn" class="btn btn-secondary btn-sm">Prepare Resources</button>
+              </div>
+            </div>
+
+            <div class="section-bar" style="margin: 14px 0 10px;">
+              <strong style="font-size: 13.5px;">Available GitHub Nightly Builds</strong>
+              <span class="subtext" style="margin: 0; font-size: 12px;">Native Rust client releases from horizon-rust/horizon</span>
+            </div>
+            <div id="horizon-nightly-list" class="item-list"></div>
+          </div>
+
+          <div id="detail-content-panel" class="card content-drop-zone">
+            <div class="toolbar-row">
+              <div class="actions-row" style="flex: 1; min-width: 220px;">
+                <input type="text" id="content-filter-input" class="input" style="max-width: 280px;" placeholder="Filter files..." />
+                <div id="datapack-world-wrap" class="hidden" style="display: flex; align-items: center; gap: 8px;">
+                  <span style="font-size: 12.5px; color: var(--text-muted); font-weight: 600;" data-i18n="dpWorldTargetLbl">Target</span>
+                  <select id="datapack-world-select" class="select select-compact" style="min-width: 190px;"></select>
+                </div>
+              </div>
+              <div class="actions-row">
+                <button type="button" id="detail-add-local-btn" class="btn btn-secondary btn-sm" data-i18n="btnAddLocal">Add Local Files</button>
+                <button type="button" id="detail-browse-btn" class="btn btn-primary btn-sm" data-i18n="btnBrowseContent">Browse Workshop</button>
+              </div>
+            </div>
+            <div id="detail-content-pagination-top" class="pagination-bar"></div>
+            <div id="detail-content-list" class="item-list"></div>
+            <div id="detail-content-pagination-bottom" class="pagination-bar"></div>
+            <div id="content-drop-overlay" class="content-drop-overlay hidden">
+              <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              <strong id="content-drop-overlay-text">Drop files to install</strong>
+            </div>
+          </div>
+
+          <div id="detail-worlds-panel" class="card hidden">
+            <div class="toolbar-row">
+              <input type="text" id="worlds-filter-input" class="input" style="max-width: 280px;" placeholder="Filter worlds..." />
+              <div class="actions-row">
+                <button type="button" id="detail-worlds-import-btn" class="btn btn-secondary btn-sm">Import World</button>
+                <button type="button" id="detail-worlds-browse-btn" class="btn btn-primary btn-sm">Download Worlds</button>
+                <button type="button" id="detail-worlds-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="btnRefresh">Refresh</button>
+              </div>
+            </div>
+            <div id="detail-worlds-pagination-top" class="pagination-bar"></div>
+            <div id="detail-worlds-list" class="item-list"></div>
+            <div id="detail-worlds-pagination-bottom" class="pagination-bar"></div>
+          </div>
+
+          <div id="detail-screenshots-panel" class="card hidden">
+            <div id="detail-screenshots-grid" class="shots-grid"></div>
+          </div>
+
+          <div id="detail-console-panel" class="card hidden">
+            <div class="toolbar-row">
+              <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13.5px;">
+                <input type="checkbox" id="console-errors-only" />
+                <span data-i18n="chkErrorsOnly">Errors and Warnings only</span>
+              </label>
+              <div class="actions-row">
+                <button type="button" id="console-copy-btn" class="btn btn-secondary btn-sm" data-i18n="btnCopyLogs">Copy Logs</button>
+                <button type="button" id="console-clear-btn" class="btn btn-ghost btn-sm" data-i18n="btnClearLogs">Clear</button>
+              </div>
+            </div>
+            <div id="console-crash-banner" class="notice-box notice-error hidden" style="margin-bottom: 10px;"></div>
+            <div id="console-output" class="console-box"></div>
+          </div>
+
+          <div id="detail-settings-panel" class="card hidden">
+            <form id="inst-settings-form" class="form-grid" style="max-width: 760px;">
+              <div class="grid-2">
+                <div class="field">
+                  <label for="inst-edit-name" data-i18n="lblProfileName">Profile Name</label>
+                  <input id="inst-edit-name" type="text" class="input" required />
+                </div>
+                <div class="field">
+                  <label for="inst-edit-quickplay" data-i18n="lblQuickPlay">Quick Play Server</label>
+                  <input id="inst-edit-quickplay" type="text" class="input mono" placeholder="play.conquestmc.top" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="inst-edit-engine">Game Engine</label>
+                <select id="inst-edit-engine" class="select">
+                  <option value="java">Java Edition</option>
+                  <option value="horizon">Horizon Rust</option>
+                </select>
+              </div>
+
+              <div id="inst-edit-java-fields" class="form-grid" style="gap: 14px;">
+                <div class="field">
+                  <div style="display: flex; justify-content: space-between;">
+                    <label for="inst-edit-ram" data-i18n="lblRamMb">Memory Allocation</label>
+                    <strong id="inst-edit-ram-val" class="mono">4096 MB</strong>
+                  </div>
+                  <input id="inst-edit-ram" type="range" min="1024" max="32768" step="512" />
+                </div>
+
+                <div class="grid-2">
+                  <div class="field">
+                    <label for="inst-edit-preset" data-i18n="lblJvmPreset">Memory Preset</label>
+                    <select id="inst-edit-preset" class="select">
+                      <option value="low_end" data-i18n="presetLowEnd">Lite PC</option>
+                      <option value="conquest_zgc" data-i18n="presetConquestZgc">Conquest ZGC</option>
+                      <option value="modpack_g1gc" data-i18n="presetModpackG1gc">Balanced Modpack G1GC</option>
+                      <option value="custom" data-i18n="presetCustom">Custom Flags Only</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="inst-edit-java" data-i18n="lblJavaOverride">Java Runtime</label>
+                    <select id="inst-edit-java" class="select"></select>
+                  </div>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field">
+                  <label for="inst-edit-gpu" data-i18n="lblGpuOverride">Graphics Override</label>
+                  <select id="inst-edit-gpu" class="select">
+                    <option value="inherit" data-i18n="gpuInherit">Global Graphics Setting</option>
+                    <option value="auto" data-i18n="gpuAuto">Windows Auto</option>
+                    <option value="high_performance" data-i18n="gpuHighPerf">Dedicated Graphics</option>
+                    <option value="power_saving" data-i18n="gpuPowerSave">Integrated Graphics</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label data-i18n="lblResolution">Window Size</label>
+                  <div style="display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center;">
+                    <input id="inst-edit-width" type="number" class="input" min="640" max="7680" placeholder="1280" />
+                    <span>×</span>
+                    <input id="inst-edit-height" type="number" class="input" min="480" max="4320" placeholder="720" />
+                  </div>
+                </div>
+              </div>
+
+              <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer;">
+                <input id="inst-edit-fullscreen" type="checkbox" />
+                <span data-i18n="chkFullscreen">Start in Fullscreen</span>
+              </label>
+
+              <div id="inst-edit-jvm-args-wrap" class="field">
+                <label for="inst-edit-jvm-args" data-i18n="lblJvmArgs">Extra JVM Arguments</label>
+                <textarea id="inst-edit-jvm-args" class="textarea" placeholder="Extra JVM flags"></textarea>
+              </div>
+
+              <div class="actions-row">
+                <button type="submit" class="btn btn-primary" data-i18n="btnSaveChanges">Save Changes</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <!-- View 4: Workshop -->
+        <section id="view-modhub" class="hidden">
+          <div class="view-head">
+            <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap;">
+              <button type="button" id="modhub-back-inst-btn" class="btn btn-secondary btn-sm hidden">← Back</button>
+              <div>
+                <h1 data-i18n="modhubTitle">Workshop</h1>
+                <p class="subtext" data-i18n="modhubSub">Fast Modrinth and CurseForge browser for Mods, Modpacks, Worlds, Resource Packs, Shaders and Data Packs.</p>
+              </div>
+            </div>
+            <div id="modhub-target-wrap" class="modhub-target-box">
+              <label for="discover-target-inst" data-i18n="targetProfileLbl">Install Target</label>
+              <select id="discover-target-inst" class="select select-compact" style="max-width: 220px; min-width: 170px;"></select>
+              <button type="button" id="modhub-open-target-btn" class="btn btn-secondary btn-sm" data-i18n="btnViewTargetProfile">Open Profile</button>
+            </div>
+          </div>
+
+          <div class="modhub-layout">
+            <div class="modhub-main">
+              <div class="modhub-toolbar-compact">
+                <form id="discover-search-form" style="flex: 1; min-width: 200px;">
+                  <div class="search-input-wrap">
+                    <svg class="search-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                    <input id="discover-query" type="text" class="input search-input-pad" placeholder="Search Sodium, Iris, Chocolate Edition..." />
+                  </div>
+                </form>
+                <select id="modhub-sort" class="select select-compact" style="width: 145px;">
+                  <option value="downloads" data-i18n="sortDownloads">Downloads</option>
+                  <option value="relevance" data-i18n="sortRelevance">Relevance</option>
+                  <option value="follows" data-i18n="sortFollows">Followers</option>
+                  <option value="updated" data-i18n="sortUpdated">Updated</option>
+                  <option value="newest" data-i18n="sortNewest">Newest</option>
+                </select>
+                <div class="view-toggle-group">
+                  <button type="button" id="modhub-view-grid" class="btn btn-sm btn-primary" data-i18n="viewGrid">Grid</button>
+                  <button type="button" id="modhub-view-list" class="btn btn-sm btn-secondary" data-i18n="viewList">List</button>
+                </div>
+                <span id="modhub-result-count" class="subtext" style="margin: 0; font-size: 12.5px; white-space: nowrap;">0 results</span>
+              </div>
+
+              <div id="modhub-pagination-top" class="pagination-bar"></div>
+              <div id="discover-results" class="modhub-grid"></div>
+              <div id="modhub-pagination" class="pagination-bar"></div>
+            </div>
+
+            <aside id="modhub-filters" class="card modhub-filters">
+              <div class="section-bar">
+                <strong style="font-size: 14px;" data-i18n="lblFilters">Filters</strong>
+                <button type="button" id="modhub-clear-filters" class="btn btn-ghost btn-sm" data-i18n="btnClearFilters">Clear</button>
+              </div>
+
+              <div class="filter-block">
+                <span class="filter-label" data-i18n="lblWorkshopSource">Source</span>
+                <div id="modhub-source-pills" class="filter-pills">
+                  <button type="button" class="filter-pill active" data-search-platform="modrinth">
+                    <img class="source-pill-icon" src="assets/sources/modrinth.svg" alt="" />
+                    <span data-i18n="sourceModrinth">Modrinth</span>
+                  </button>
+                  <button type="button" class="filter-pill" data-search-platform="curseforge">
+                    <img class="source-pill-icon" src="assets/sources/curseforge.svg" alt="" />
+                    <span data-i18n="sourceCurseForge">CurseForge</span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="filter-block">
+                <span class="filter-label" data-i18n="lblContentType">Content Type</span>
+                <div id="modhub-type-pills" class="filter-pills">
+                  <button type="button" class="filter-pill active" data-search-type="mod" data-i18n="typeMod">Mods</button>
+                  <button type="button" class="filter-pill" data-search-type="modpack" data-i18n="typeModpack">Modpacks</button>
+                  <button type="button" class="filter-pill" data-search-type="resourcepack" data-i18n="typeResourcePack">Resource Packs</button>
+                  <button type="button" class="filter-pill" data-search-type="shader" data-i18n="typeShader">Shaders</button>
+                  <button type="button" class="filter-pill" data-search-type="datapack" data-i18n="typeDataPack">Data Packs</button>
+                  <button type="button" class="filter-pill" data-search-type="world" data-i18n="typeWorld">Worlds</button>
+                </div>
+              </div>
+
+              <div class="filter-block">
+                <label for="discover-mc-ver" class="filter-label" data-i18n="lblGameVersion">Game Version</label>
+                <select id="discover-mc-ver" class="select select-compact"></select>
+              </div>
+
+              <div id="modhub-loader-group" class="filter-block">
+                <span class="filter-label" data-i18n="lblModLoaders">Mod Loaders</span>
+                <div id="modhub-loader-pills" class="filter-pills">
+                  <button type="button" class="filter-pill" data-filter-loader="fabric"><img class="loader-pill-icon" src="assets/loaders/fabric.png" alt="" />Fabric</button>
+                  <button type="button" class="filter-pill" data-filter-loader="neoforge"><img class="loader-pill-icon" src="assets/loaders/neoforge.png" alt="" />NeoForge</button>
+                  <button type="button" class="filter-pill" data-filter-loader="forge"><img class="loader-pill-icon" src="assets/loaders/forge.png" alt="" />Forge</button>
+                  <button type="button" class="filter-pill" data-filter-loader="quilt"><img class="loader-pill-icon" src="assets/loaders/quilt.svg" alt="" />Quilt</button>
+                </div>
+              </div>
+
+              <div class="filter-block">
+                <span class="filter-label" data-i18n="lblCategories">Categories</span>
+                <div id="modhub-category-pills" class="filter-pills"></div>
+              </div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- View 5: Project Detail -->
+        <section id="view-project-detail" class="hidden">
+          <button type="button" id="proj-back-btn" class="btn btn-ghost btn-sm" style="margin-bottom: 12px;" data-i18n="backToModHub">← Back</button>
+
+          <div class="card project-hero" style="margin-bottom: 16px;">
+            <div style="display: flex; align-items: center; gap: 16px; min-width: 0; flex: 1;">
+              <img id="proj-icon" class="instance-icon" style="width: 68px; height: 68px;" alt="Project Icon" />
+              <div style="min-width: 0;">
+                <h1 id="proj-title">Project Title</h1>
+                <p id="proj-summary" class="subtext">Summary...</p>
+                <div id="proj-stats-badges" class="project-stats-row"></div>
+              </div>
+            </div>
+            <div style="display: grid; gap: 8px; min-width: 240px;">
+              <div id="proj-target-wrap">
+                <select id="proj-target-inst" class="select"></select>
+              </div>
+              <div class="actions-row" style="justify-content: flex-end;">
+                <button type="button" id="proj-quick-install-btn" class="btn btn-primary" data-i18n="btnInstallVersion">Install</button>
+                <button type="button" id="proj-open-web-btn" class="btn btn-secondary btn-sm">↗</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="tabs">
+            <button type="button" class="tab-btn active" data-proj-tab="overview" data-i18n="tabOverview">Overview</button>
+            <button type="button" class="tab-btn" data-proj-tab="gallery" data-i18n="tabGallery">Gallery</button>
+            <button type="button" class="tab-btn" data-proj-tab="versions" data-i18n="tabVersions">Versions</button>
+            <button type="button" class="tab-btn" data-proj-tab="changelogs" data-i18n="tabChangelogs">Changelogs</button>
+            <button type="button" class="tab-btn" data-proj-tab="links" data-i18n="tabLinks">Links</button>
+            <button type="button" class="tab-btn" data-proj-tab="discussions" data-i18n="tabDiscussions">Discussions</button>
+          </div>
+
+          <div id="proj-tab-overview" class="card"><div id="proj-body-html" class="markdown-prose"></div></div>
+          <div id="proj-tab-gallery" class="card hidden"><div id="proj-gallery-grid" class="gallery-grid"></div></div>
+          <div id="proj-tab-versions" class="card hidden">
+            <div class="toolbar-row">
+              <div class="actions-row">
+                <select id="proj-ver-mc-filter" class="select select-compact" style="min-width: 150px;"></select>
+                <select id="proj-ver-loader-filter" class="select select-compact" style="min-width: 140px;"></select>
+              </div>
+              <div class="view-toggle-group">
+                <button type="button" id="proj-ver-view-table" class="btn btn-sm btn-primary" data-i18n="viewTable">Table</button>
+                <button type="button" id="proj-ver-view-list" class="btn btn-sm btn-secondary" data-i18n="viewList">List</button>
+              </div>
+            </div>
+            <div id="proj-versions-list"></div>
+            <div id="proj-ver-pagination" class="pagination-bar"></div>
+          </div>
+          <div id="proj-tab-changelogs" class="card hidden">
+            <div id="proj-changelogs-list" class="item-list"></div>
+            <div id="proj-cl-pagination" class="pagination-bar"></div>
+          </div>
+          <div id="proj-tab-links" class="card hidden"><div id="proj-links-list" class="item-list"></div></div>
+          <div id="proj-tab-discussions" class="card hidden"><div id="proj-discussions-wrap"></div></div>
+        </section>
+
+        <!-- View 6: Skin Studio -->
+        <section id="view-skins" class="hidden">
+          <div class="view-head">
+            <div>
+              <h1 data-i18n="skinTitle">Skin Studio</h1>
+              <p class="subtext" data-i18n="skinSub">Inspect skins in real time 3D, switch Classic or Slim arm models, upload skins and sync to your account.</p>
+            </div>
+            <div class="actions-row">
+              <button type="button" id="skin-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="skinRefreshBtn">Refresh</button>
+            </div>
+          </div>
+
+          <div class="skin-wardrobe-layout">
+            <div class="skin-wardrobe-main">
+              <div class="card">
+                <form id="skin-lookup-form" style="display: flex; gap: 10px; align-items: center;">
+                  <div class="search-input-wrap" style="flex: 1;">
+                    <svg class="search-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                    <input id="skin-lookup-input" type="text" class="input search-input-pad" placeholder="Minecraft username..." />
+                  </div>
+                  <button type="submit" class="btn btn-secondary" data-i18n="skinLookupBtn">Fetch Player</button>
+                </form>
+              </div>
+
+              <div class="card">
+                <h3 style="margin: 0 0 12px;" data-i18n="skinSavedTitle">Saved Skins</h3>
+                <div id="skin-library-grid" class="skin-vault-grid">
+                  <button type="button" id="skin-upload-btn" class="skin-upload-tile">
+                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span data-i18n="skinUploadTileLabel">Upload Skin</span>
+                  </button>
+                  <div id="skin-saved-items" style="display: contents;"></div>
+                </div>
+              </div>
+
+              <div id="skin-capes-card" class="card">
+                <div class="section-bar" style="margin-bottom: 12px;">
+                  <h3 data-i18n="skinCapesTitle">Minecraft Capes</h3>
+                  <span id="skin-capes-count" class="badge">0</span>
+                </div>
+                <p id="skin-capes-note" class="subtext hidden" style="margin: 0 0 10px;"></p>
+                <div id="skin-capes-grid" class="cape-vault-grid"></div>
+              </div>
+
+              <div class="card">
+                <div class="section-bar" style="margin-bottom: 12px;">
+                  <h3 data-i18n="skinDefaultTitle">Default Skins</h3>
+                  <span class="badge">9</span>
+                </div>
+                <div id="skin-default-grid" class="skin-vault-grid"></div>
+              </div>
+            </div>
+
+            <aside class="skin-stage-card">
+              <canvas id="skin-3d-canvas" width="290" height="340"></canvas>
+              <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;">
+                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn active" data-anim="idle" data-i18n="animIdle">Idle</button>
+                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="walk" data-i18n="animWalk">Walk</button>
+                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="run" data-i18n="animRun">Run</button>
+                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="pause" data-i18n="animPause">Pause</button>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;">
+                <button type="button" id="skin-back-cape-btn" class="btn btn-primary btn-sm" data-i18n="skinModeCape">Cape</button>
+                <button type="button" id="skin-back-elytra-btn" class="btn btn-secondary btn-sm" data-i18n="skinModeElytra">Elytra</button>
+              </div>
+              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;">
+                <button type="button" id="skin-variant-classic" class="btn btn-primary btn-sm" data-i18n="skinVariantClassic">Classic</button>
+                <button type="button" id="skin-variant-slim" class="btn btn-secondary btn-sm" data-i18n="skinVariantSlim">Slim</button>
+              </div>
+              <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px;">
+                <input type="checkbox" id="skin-outer-layer-chk" checked />
+                <span data-i18n="chkOuterLayer">Show Outer Layer</span>
+              </label>
+            </aside>
+          </div>
+        </section>
+
+        <!-- View 7: Friends (MongoDB Atlas Cloud Sync) -->
+        <section id="view-friends" class="hidden">
+          <div class="view-head">
+            <div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <h1 data-i18n="friendsTitle">Friends</h1>
+              </div>
+              <p class="subtext" data-i18n="friendsSub">Add friends, manage cloud requests, view live presence and join servers together.</p>
+            </div>
+            <div class="actions-row" id="friends-header-actions">
+              <button type="button" id="friends-cloud-setup-btn" class="btn btn-secondary btn-sm">Cloud Settings</button>
+              <button type="button" id="friends-sync-xbox-btn" class="btn btn-secondary btn-sm" data-i18n="btnSyncXbox">Sync Xbox</button>
+              <button type="button" id="friends-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="btnRefresh">Refresh</button>
+            </div>
+          </div>
+
+          <div id="friends-locked-banner" class="card card-crimson hidden">
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;">
+              <div>
+                <h3 style="margin: 0 0 6px;">Account Required</h3>
+                <p class="subtext" style="margin: 0;">Create an Offline account or sign in with Microsoft to use Friends.</p>
+              </div>
+              <button type="button" id="friends-signin-msa-btn" class="btn btn-primary" data-i18n="btnSignInMsa">Add Account</button>
+            </div>
+          </div>
+
+          <div id="friends-active-content" style="display: grid; gap: 14px;">
+            <div id="friends-status-note" class="notice-box hidden"></div>
+
+            <div class="card">
+              <form id="friend-add-form" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                <input id="friend-username-input" type="text" class="input" style="flex: 1; min-width: 180px;" maxlength="16" placeholder="Minecraft username..." required />
+                <input id="friend-note-input" type="text" class="input" style="flex: 1; min-width: 160px;" maxlength="64" placeholder="Optional note..." />
+                <button type="submit" id="friend-add-submit-btn" class="btn btn-primary" data-i18n="btnAddFriend">Add Friend</button>
+              </form>
+            </div>
+
+            <div id="friends-requests-wrap" class="card hidden" style="display: grid; gap: 10px;">
+              <strong style="font-size: 14px;">Pending Friend Requests</strong>
+              <div id="friends-requests-list" class="item-list"></div>
+            </div>
+
+            <div id="friends-list" class="grid-3"></div>
+            <div id="friends-empty" class="card hidden" style="text-align: center; padding: 36px 20px;">
+              <p class="subtext" style="margin: 0;" data-i18n="friendsEmpty">No friends yet. Enter a Minecraft username above to send a friend request.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- View 8: Single-Window Embedded Browser -->
+        <section id="view-browser" class="hidden">
+          <div class="browser-toolbar-shell">
+            <div class="actions-row" style="gap: 4px;">
+              <button type="button" id="eb-back-btn" class="btn btn-secondary btn-sm" title="Back" aria-label="Back">←</button>
+              <button type="button" id="eb-forward-btn" class="btn btn-secondary btn-sm" title="Forward" aria-label="Forward">→</button>
+              <button type="button" id="eb-reload-btn" class="btn btn-secondary btn-sm" title="Reload" aria-label="Reload">↻</button>
+            </div>
+            <form id="eb-url-form" class="browser-url-form">
+              <input id="eb-url-input" type="text" class="input mono" value="https://modrinth.com" placeholder="Enter URL or search..." />
+              <button type="submit" class="btn btn-primary btn-sm">Go</button>
+            </form>
+            <div class="browser-quick-links">
+              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://modrinth.com">Modrinth</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://www.curseforge.com/minecraft">CurseForge</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://www.conquestmc.top">ConquestMC</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://github.com/horizon-rust/horizon">Horizon</button>
+            </div>
+            <button type="button" id="eb-open-external-btn" class="btn btn-secondary btn-sm" title="Open page in Brave or Chrome">Open External</button>
+          </div>
+          <div id="embedded-browser-stage" class="browser-stage">
+            <span>Loading embedded browser inside Conquest Launcher...</span>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Bottom-Left Floating Launcher Update Card -->
+    <div id="launcher-update-card" class="launcher-update-card hidden" role="status" aria-live="polite">
+      <strong id="update-card-title" class="update-card-title">A new version is available</strong>
+      <span id="update-card-version" class="update-card-version">Launcher 3.1.2</span>
+      <div id="update-card-progress" class="update-card-progress hidden">
+        <div id="update-card-progress-fill" class="update-card-progress-fill"></div>
+      </div>
+      <button type="button" id="update-card-action-btn" class="update-card-btn">Update</button>
+    </div>
+
+    <!-- Floating Bottom Command Dock (Auto-Hide + Spring Bounce) -->
+    <div id="dock-hover-zone" class="dock-hover-zone" aria-hidden="true">
+      <span class="dock-peek-handle"></span>
+    </div>
+    <nav id="command-dock" class="command-dock" aria-label="Primary Navigation">
+      <button type="button" class="dock-item nav-item active" data-view="play">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+        <span data-i18n="navPlay">Play</span>
+      </button>
+      <button type="button" class="dock-item nav-item" data-view="profiles">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span data-i18n="navProfiles">Profiles</span>
+      </button>
+      <button type="button" class="dock-item nav-item" data-view="modhub">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/></svg>
+        <span data-i18n="navModHub">Workshop</span>
+      </button>
+      <button type="button" class="dock-item nav-item" data-view="skins">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20.38 3.46L16 2a4 4 0 0 1-8 0L3.62 3.46a2 2 0 0 0-1.34 2.23l.58 3.47a1 1 0 0 0 .99.84H6v10c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V10h2.15a1 1 0 0 0 .99-.84l.58-3.47a2 2 0 0 0-1.34-2.23z"/></svg>
+        <span data-i18n="navSkins">Skins</span>
+      </button>
+      <button type="button" id="nav-friends-btn" class="dock-item nav-item" data-view="friends">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span data-i18n="navFriends">Friends</span>
+      </button>
+      <button type="button" id="open-browser-btn" class="dock-item nav-item" data-view="browser">
+        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        <span data-i18n="navBrowser">Browser</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Modal 1: New Profile -->
+  <div id="new-inst-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="view-head" style="margin-bottom: 16px;">
+        <h2 data-i18n="newProfileTitle">New Profile</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="new-inst-modal">✕</button>
+      </div>
+      <form id="new-inst-form" class="form-grid">
+        <div class="new-inst-header">
+          <div class="field">
+            <label data-i18n="lblIcon">Icon</label>
+            <button type="button" id="new-inst-icon-btn" class="icon-trigger-btn">
+              <img id="new-inst-icon-preview" alt="Block Icon" />
+            </button>
+          </div>
+          <div class="field" style="flex: 1;">
+            <label for="new-inst-name" data-i18n="lblProfileName">Profile Name</label>
+            <input id="new-inst-name" type="text" class="input" placeholder="Enter profile name or leave blank" />
+          </div>
+        </div>
+
+        <div class="field">
+          <div style="display: flex; align-items: center; justify-content: space-between;">
+            <label for="new-inst-mc-ver" data-i18n="lblMcVersion">Minecraft Version</label>
+            <label id="new-inst-snapshots-wrap" style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 500; font-size: 13px; color: var(--text-muted);">
+              <span data-i18n="chkSnapshots">Show snapshots and historical</span>
+              <input id="new-inst-snapshots" type="checkbox" />
+            </label>
+          </div>
+          <select id="new-inst-mc-ver" class="select" required></select>
+        </div>
+
+        <div class="field">
+          <label>Game Engine</label>
+          <div id="new-inst-engine-pills" class="engine-pills">
+            <button type="button" class="engine-pill active" data-engine="java">
+              <strong>Java Edition</strong>
+              <span>Standard JVM and mod loaders</span>
+            </button>
+            <button type="button" class="engine-pill" data-engine="horizon">
+              <strong>Horizon Rust</strong>
+              <span>Native Rust client for Minecraft 26.3</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="new-inst-horizon-note" class="notice-box hidden">
+          <strong>Horizon Rust Nightly Engine</strong>
+          <div class="subtext" style="margin-top: 2px;">Native Rust client does not use Java mod loaders. Conquest Launcher automatically hooks your Official Minecraft 26.3 folder and tracks Horizon Nightly updates.</div>
+        </div>
+
+        <div id="new-inst-loader-field" class="field">
+          <label data-i18n="lblModLoader">Mod Loader</label>
+          <div id="new-inst-loader-pills" class="loader-pills">
+            <button type="button" class="loader-pill active" data-loader="vanilla"><img class="loader-pill-icon" src="assets/block-icons/grass_block.png" alt="" />Vanilla</button>
+            <button type="button" class="loader-pill" data-loader="fabric"><img class="loader-pill-icon" src="assets/loaders/fabric.png" alt="" />Fabric</button>
+            <button type="button" class="loader-pill" data-loader="forge"><img class="loader-pill-icon" src="assets/loaders/forge.png" alt="" />Forge</button>
+            <button type="button" class="loader-pill" data-loader="neoforge"><img class="loader-pill-icon" src="assets/loaders/neoforge.png" alt="" />NeoForge</button>
+            <button type="button" class="loader-pill" data-loader="quilt"><img class="loader-pill-icon" src="assets/loaders/quilt.svg" alt="" />Quilt</button>
+          </div>
+        </div>
+
+        <div id="new-inst-loader-ver-wrap" class="field hidden">
+          <label for="new-inst-loader-ver" data-i18n="lblLoaderVer">Loader Version</label>
+          <select id="new-inst-loader-ver" class="select"></select>
+        </div>
+
+        <label style="display: inline-flex; align-items: center; gap: 10px; cursor: pointer;">
+          <input id="new-inst-launch-after" type="checkbox" />
+          <span data-i18n="chkLaunchAfterInstall">Launch after create</span>
+        </label>
+
+        <div class="actions-row" style="justify-content: flex-end; margin-top: 6px;">
+          <button type="button" class="btn btn-secondary" data-close-modal="new-inst-modal" data-i18n="btnCancel">Cancel</button>
+          <button type="submit" class="btn btn-primary" data-i18n="btnCreateProfile">Create Profile</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Block Icon Picker -->
+  <div id="icon-picker-modal" class="modal-backdrop hidden" style="z-index: 105;">
+    <div class="modal-card" style="max-width: 720px;">
+      <div class="view-head" style="margin-bottom: 12px;">
+        <h2 data-i18n="chooseIconTitle">Choose Block Icon</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="icon-picker-modal">✕</button>
+      </div>
+      <div class="toolbar-row" style="margin-bottom: 12px;">
+        <input id="icon-search-input" type="text" class="input" style="flex: 1;" placeholder="Search Minecraft block icons..." />
+        <button type="button" id="icon-upload-custom-btn" class="btn btn-secondary btn-sm" data-i18n="btnUploadCustomIcon">Upload Image</button>
+      </div>
+      <div id="icon-picker-grid" class="icon-picker-grid"></div>
+      <div style="display: flex; align-items: center; justify-content: space-between; margin-top: 14px;">
+        <span id="icon-count-label" class="subtext" style="margin: 0;">81 icons</span>
+        <button type="button" class="btn btn-secondary" data-close-modal="icon-picker-modal" data-i18n="btnCancel">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 3: Settings -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="settings-modal-card">
+      <div class="settings-sidebar">
+        <h2 style="margin: 0 0 14px 8px; font-size: 18px;" data-i18n="settingsTitle">Settings</h2>
+        <div class="settings-nav">
+          <button type="button" class="settings-nav-btn active" data-settings-cat="general" data-i18n="setCatGeneral">General</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="appearance" data-i18n="setCatAppearance">Appearance</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="java" data-i18n="setCatJava">Runtimes</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="gpu" data-i18n="setCatGpu">Graphics</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="storage" data-i18n="setCatStorage">Storage</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="privacy" data-i18n="setCatPrivacy">Account Privacy</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="defaults" data-i18n="setCatDefaults">Default Options</button>
+          <button type="button" class="settings-nav-btn" data-settings-cat="about" data-i18n="setCatAbout">About</button>
+        </div>
+      </div>
+
+      <div class="settings-body-wrap">
+        <div class="settings-header">
+          <strong id="settings-cat-title" style="font-size: 17px;">General</strong>
+          <button type="button" class="btn btn-ghost btn-sm" data-close-modal="settings-modal">✕</button>
+        </div>
+
+        <form id="settings-form" class="settings-scroll">
+          <div class="settings-pane" data-settings-pane="general" style="display: grid; gap: 10px;">
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setLangLbl">Display Language</strong><span data-i18n="setLangDesc">Switch interface language across 8 supported locales</span></div>
+              <select id="set-language" class="select" style="width: 180px; flex-shrink: 0;"></select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setStartupLbl">Open on System Startup</strong><span data-i18n="setStartupDesc">Launch automatically with Windows</span></div>
+              <label class="toggle-switch"><input id="set-startup" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setMinTrayLbl">Minimize to System Tray</strong><span data-i18n="setMinTrayDesc">Keep app running in tray when closed</span></div>
+              <label class="toggle-switch"><input id="set-min-tray" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setMinLaunchLbl">Minimize on Game Launch</strong><span data-i18n="setMinLaunchDesc">Hide window when Minecraft starts</span></div>
+              <label class="toggle-switch"><input id="set-min-launch" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setDblClickLbl">Double Click to Launch</strong><span data-i18n="setDblClickDesc">Double clicking profile card launches game</span></div>
+              <label class="toggle-switch"><input id="set-dbl-click" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setConsoleLbl">Open Console on Launch</strong><span data-i18n="setConsoleDesc">Switch to live console when launching</span></div>
+              <label class="toggle-switch"><input id="set-open-console" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setPlaytimeLbl">Disable Playtime Tracking</strong><span data-i18n="setPlaytimeDesc">Stop recording 7 day playtime history</span></div>
+              <label class="toggle-switch"><input id="set-disable-playtime" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setSkipDeleteLbl">Skip Delete Confirmation</strong><span data-i18n="setSkipDeleteDesc">Delete profiles immediately without prompt</span></div>
+              <label class="toggle-switch"><input id="set-skip-delete" type="checkbox" /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setAutoTrackServerLbl">Remember Last Server</strong><span data-i18n="setAutoTrackServerDesc">Automatically remember the last multiplayer server joined per profile</span></div>
+              <label class="toggle-switch"><input id="set-auto-track-server" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong>External Browser</strong><span>Choose Brave or Chrome when opening links outside the launcher</span></div>
+              <select id="set-preferred-browser" class="select" style="width: 180px; flex-shrink: 0;">
+                <option value="auto">Auto</option>
+                <option value="brave">Brave</option>
+                <option value="chrome">Chrome</option>
+                <option value="default">System Default</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong>Automatic Updates</strong><span>Check conquestmc.top for new Conquest Launcher builds on startup</span></div>
+              <label class="toggle-switch"><input id="set-auto-check-updates" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="appearance" style="display: grid; gap: 12px;">
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div class="setting-row-text"><strong data-i18n="setThemeLbl">Theme</strong><span data-i18n="setThemeDesc">Choose dark obsidian, pure OLED black, crisp light or system theme</span></div>
+              <div id="theme-opt-grid" class="theme-opt-grid">
+                <button type="button" class="theme-opt-card" data-theme-opt="system"><span class="theme-swatch theme-swatch-system"></span><strong data-i18n="themeSystem">System</strong></button>
+                <button type="button" class="theme-opt-card" data-theme-opt="light"><span class="theme-swatch theme-swatch-light"></span><strong data-i18n="themeLight">Light</strong></button>
+                <button type="button" class="theme-opt-card active" data-theme-opt="dark"><span class="theme-swatch theme-swatch-dark"></span><strong data-i18n="themeDark">Dark</strong></button>
+                <button type="button" class="theme-opt-card" data-theme-opt="oled"><span class="theme-swatch theme-swatch-oled"></span><strong data-i18n="themeOled">OLED</strong></button>
+              </div>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div class="setting-row-text"><strong data-i18n="setAccentLbl">Accent Color</strong><span data-i18n="setAccentDesc">Conquest Crimson is recommended to match the sword and crown logo</span></div>
+              <div id="accent-swatches" class="accent-swatches">
+                <button type="button" class="accent-dot active" data-accent-hex="#dc2626" style="--sw: #dc2626;" title="Conquest Crimson"></button>
+                <button type="button" class="accent-dot" data-accent-hex="#b91c1c" style="--sw: #b91c1c;" title="Deep Ruby"></button>
+                <button type="button" class="accent-dot" data-accent-hex="#ef4444" style="--sw: #ef4444;" title="Bright Scarlet"></button>
+                <button type="button" class="accent-dot" data-accent-hex="#e5e5ea" style="--sw: #e5e5ea;" title="Chrome Silver"></button>
+                <input id="set-accent-custom" type="color" class="accent-color-picker" value="#dc2626" title="Custom Color" />
+              </div>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 12px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                <div class="setting-row-text">
+                  <strong>Custom Background</strong>
+                  <span>Choose any image or animated GIF wallpaper with automatic crisp scaling</span>
+                </div>
+                <div class="actions-row">
+                  <button type="button" id="set-bg-pick-btn" class="btn btn-primary btn-sm">Choose Image or GIF</button>
+                  <button type="button" id="set-bg-clear-btn" class="btn btn-secondary btn-sm hidden">Reset</button>
+                </div>
+              </div>
+              <div id="set-bg-preview-card" class="bg-preview-card">
+                <img id="set-bg-preview-img" class="bg-preview-thumb hidden" alt="Wallpaper preview" />
+                <div class="bg-preview-meta">
+                  <strong id="set-bg-meta-title">Default Obsidian Grid</strong>
+                  <span id="set-bg-meta-sub" class="subtext">Supports PNG, JPG, WebP and animated GIF up to 25 MB</span>
+                </div>
+              </div>
+              <div class="bg-presets-wrap">
+                <span class="subtext" style="font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em;">Conquest Wallpapers</span>
+                <div id="bg-presets-grid" class="bg-presets-grid">
+                  <button type="button" class="bg-preset-card active" data-bg-preset="">
+                    <div class="bg-preset-thumb bg-preset-default"></div>
+                    <span>Default Grid</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-forest-rain.jpg">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-forest-rain.jpg" alt="Forest Rain" />
+                    <span>Forest Rain</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-forest-rain.gif">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-forest-rain.gif" alt="Forest Rain Live" />
+                    <em class="bg-preset-badge">GIF</em>
+                    <span>Forest Rain</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-dark-fern.png">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-dark-fern.png" alt="Dark Fern" />
+                    <span>Dark Fern</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-dark-fern.gif">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-dark-fern.gif" alt="Dark Fern Live" />
+                    <em class="bg-preset-badge">GIF</em>
+                    <span>Dark Fern</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-sakura-path.png">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-sakura-path.png" alt="Sakura Path" />
+                    <span>Sakura Path</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-sakura-path.gif">
+                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-sakura-path.gif" alt="Sakura Path Live" />
+                    <em class="bg-preset-badge">GIF</em>
+                    <span>Sakura Path</span>
+                  </button>
+                </div>
+              </div>
+              <div class="bg-sliders-grid">
+                <label class="bg-slider-row">
+                  <div class="bg-slider-head"><span>Backdrop Darkness</span><strong id="set-bg-dim-val" class="mono">56%</strong></div>
+                  <input id="set-bg-dim" type="range" min="15" max="85" step="1" value="56" />
+                </label>
+                <label class="bg-slider-row">
+                  <div class="bg-slider-head"><span>Backdrop Softness</span><strong id="set-bg-blur-val" class="mono">0px</strong></div>
+                  <input id="set-bg-blur" type="range" min="0" max="16" step="1" value="0" />
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-row-text">
+                <strong>Dynamic Parallax Background</strong>
+                <span>Smooth subtle backdrop sway that follows cursor movement across the window</span>
+              </div>
+              <label class="toggle-switch"><input id="set-bg-parallax" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-row-text">
+                <strong>Auto Hide Navigation Bar</strong>
+                <span>Tuck the bottom dock away automatically and bounce it upward on hover</span>
+              </div>
+              <label class="toggle-switch"><input id="set-dock-auto-hide" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px;">
+                <div class="setting-row-text">
+                  <strong>Hold to Launch Profile</strong>
+                  <span>Hold left click on any profile in the left rail to start the game directly</span>
+                </div>
+                <label class="toggle-switch"><input id="set-rail-hold-enabled" type="checkbox" checked /><span class="toggle-slider"></span></label>
+              </div>
+              <label id="set-rail-hold-slider-wrap" class="bg-slider-row">
+                <div class="bg-slider-head"><span>Hold Duration</span><strong id="set-rail-hold-val" class="mono">1.8s</strong></div>
+                <input id="set-rail-hold-ms" type="range" min="400" max="3000" step="100" value="1800" />
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setStartupAnimLbl">Startup Animation</strong><span data-i18n="setStartupAnimDesc">Play ConquestMC crest intro animation on launcher startup</span></div>
+              <label class="toggle-switch"><input id="set-startup-anim" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="java" style="display: grid; gap: 12px;">
+            <div id="horizon-status-card" class="setting-row" style="border-color: var(--accent-border);">
+              <div class="setting-row-text">
+                <strong>Horizon Rust Nightly Engine</strong>
+                <span id="horizon-status-text">Native Rust client for Minecraft 26.3 using Launch API 0.1.1</span>
+              </div>
+              <div class="actions-row">
+                <button type="button" id="horizon-settings-prepare-btn" class="btn btn-secondary btn-sm">Prepare</button>
+                <button type="button" id="horizon-install-btn" class="btn btn-primary btn-sm">Install Horizon</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="javaSourceLbl">Default Java Source</strong><span data-i18n="javaSourceDesc">Used when installing managed Java runtimes automatically</span></div>
+              <div id="java-source-pills" class="seg-group">
+                <button type="button" class="seg-btn" data-java-source="mojang">Mojang</button>
+                <button type="button" class="seg-btn active" data-java-source="temurin">Temurin</button>
+                <button type="button" class="seg-btn" data-java-source="zulu">Zulu</button>
+              </div>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch;">
+              <div class="setting-row-text"><strong data-i18n="setJavaDefaultLbl">Global Java Runtime</strong><span data-i18n="setJavaDefaultDesc">Select a default Java executable or leave Automatic per Minecraft version</span></div>
+              <div class="settings-inline-wrap">
+                <select id="set-default-java" class="select"></select>
+                <button type="button" id="set-browse-java-btn" class="btn btn-secondary btn-sm" data-i18n="btnBrowseJava">Browse javaw.exe</button>
+                <button type="button" id="set-scan-java-btn" class="btn btn-secondary btn-sm" data-i18n="btnScanJava">Scan PC</button>
+              </div>
+            </div>
+
+            <div class="section-bar">
+              <strong style="font-size: 13.5px;" data-i18n="javaRuntimesLbl">Runtimes</strong>
+              <span class="subtext" style="font-size: 12px; margin: 0;" data-i18n="javaAutoNote">Automatically matched per Minecraft version</span>
+            </div>
+            <div id="set-java-slots" class="item-list"></div>
+            <div id="set-java-list" class="item-list"></div>
+            <div id="set-java-footer" class="subtext" style="font-size: 12px; margin: 0;"></div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="gpu" style="display: grid; gap: 12px;">
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="setDedicatedGpuLbl">Dedicated Graphics</strong><span data-i18n="setDedicatedGpuDesc">Prefer high performance discrete NVIDIA or AMD graphics for Minecraft</span></div>
+              <label class="toggle-switch"><input id="set-use-dedicated-gpu" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch;">
+              <div class="setting-row-text"><strong data-i18n="setGpuActiveLbl">Windows Preferred Graphics</strong><span data-i18n="setGpuActiveDesc">Applies Windows DirectX graphics preference for game runtimes</span></div>
+              <div class="settings-inline-wrap">
+                <select id="set-gpu-pref" class="select">
+                  <option value="auto" data-i18n="gpuAuto">Windows Auto</option>
+                  <option value="high_performance" data-i18n="gpuHighPerf">Dedicated Graphics</option>
+                  <option value="power_saving" data-i18n="gpuPowerSave">Integrated Graphics</option>
+                </select>
+                <button type="button" id="set-refresh-gpu-btn" class="btn btn-secondary btn-sm" data-i18n="btnRefreshGpu">Refresh Graphics</button>
+              </div>
+            </div>
+            <div id="set-gpu-list" class="item-list"></div>
+
+            <div class="grid-2">
+              <div class="field">
+                <label data-i18n="lblResolution">Window Size</label>
+                <div style="display: grid; grid-template-columns: 1fr auto 1fr; gap: 8px; align-items: center;">
+                  <input id="set-win-w" type="number" class="input" min="640" max="7680" />
+                  <span>×</span>
+                  <input id="set-win-h" type="number" class="input" min="480" max="4320" />
+                </div>
+              </div>
+              <div class="setting-row" style="align-self: end;">
+                <span data-i18n="chkFullscreen">Start in Fullscreen</span>
+                <label class="toggle-switch"><input id="set-fullscreen" type="checkbox" /><span class="toggle-slider"></span></label>
+              </div>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="storage" style="display: grid; gap: 12px;">
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                <strong data-i18n="storageLocationLbl">Location</strong>
+                <span id="set-storage-free-lbl" class="subtext" style="font-size: 12px; margin: 0;"></span>
+              </div>
+              <div class="settings-inline-wrap" style="margin-top: 0;">
+                <input id="set-data-dir" type="text" class="input mono" readonly />
+                <button type="button" id="set-open-data-btn" class="btn btn-secondary btn-sm" data-i18n="btnOpenFolder">Open Folder</button>
+              </div>
+              <div id="set-storage-bar" class="storage-bar"></div>
+              <div id="set-storage-legend" class="storage-legend"></div>
+            </div>
+
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div class="setting-row-text">
+                <strong data-i18n="storageSwitchDriveTitle">Switch Storage Drive</strong>
+                <span data-i18n="storageSwitchDriveDesc">Move instances, modpacks and launcher data to another drive or folder</span>
+              </div>
+              <div id="set-storage-drives" class="drive-grid"></div>
+              <div class="settings-inline-wrap" style="margin-top: 0;">
+                <input id="set-storage-new-root" type="text" class="input mono" placeholder="D:\ConquestLauncher" />
+                <button type="button" id="set-storage-browse-btn" class="btn btn-secondary btn-sm" data-i18n="skBrowseDirBtn">Browse Folder</button>
+                <button type="button" id="set-storage-switch-btn" class="btn btn-primary btn-sm" data-i18n="btnSwitchDrive">Switch Drive</button>
+              </div>
+              <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; color: var(--text-muted);">
+                <input id="set-storage-migrate-chk" type="checkbox" checked />
+                <span data-i18n="storageMigrateChk">Migrate existing data</span>
+              </label>
+            </div>
+
+            <div class="section-bar">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <strong style="font-size: 13.5px;" data-i18n="storageItemsLbl">Items</strong>
+                <span id="set-storage-count" class="badge">0</span>
+              </div>
+              <div class="actions-row">
+                <select id="set-storage-sort" class="select select-compact">
+                  <option value="size" data-i18n="storageSortSize">Size on disk</option>
+                  <option value="name" data-i18n="storageSortName">Name</option>
+                  <option value="played" data-i18n="storageSortPlayed">Last played</option>
+                </select>
+                <button type="button" id="set-storage-uninstall-btn" class="btn btn-danger btn-sm" disabled data-i18n="btnUninstallSelected">Uninstall</button>
+                <button type="button" id="set-clear-cache-btn" class="btn btn-secondary btn-sm" data-i18n="btnClearCache">Clear Cache</button>
+              </div>
+            </div>
+            <div id="set-storage-breakdown" class="item-list"></div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="privacy" style="display: grid; gap: 12px;">
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="privacyDiscordLbl">Show Game Activity on Discord</strong><span data-i18n="privacyDiscordDesc">Display your active Minecraft version, profile and session on Discord</span></div>
+              <label class="toggle-switch"><input id="set-discord-rpc" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="privacyFriendsLbl">Friend List</strong><span data-i18n="privacyFriendsDesc">Enable Friends tab for Offline and Microsoft accounts</span></div>
+              <label class="toggle-switch"><input id="set-friends-enabled" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text"><strong data-i18n="privacyShareServerLbl">Share Current Server</strong><span data-i18n="privacyShareServerDesc">Share the current multiplayer server address in game activity</span></div>
+              <label class="toggle-switch"><input id="set-privacy-share-server" type="checkbox" checked /><span class="toggle-slider"></span></label>
+            </div>
+            <div class="setting-row" style="flex-direction: column; align-items: stretch; gap: 10px;">
+              <div class="setting-row-text">
+                <strong>Friends Cloud Sync</strong>
+                <span>Leave blank to use the built in ConquestMC social gateway or type local to disable cloud sync</span>
+              </div>
+              <input id="set-social-api-url" type="text" class="input mono" placeholder="Default ConquestMC Cloud" />
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="defaults" style="display: grid; gap: 12px;">
+            <div class="field">
+              <div style="display: flex; justify-content: space-between;">
+                <label for="set-ram" data-i18n="lblRamMb">Default Memory</label>
+                <strong id="set-ram-val" class="mono">4096 MB</strong>
+              </div>
+              <input id="set-ram" type="range" min="1024" max="32768" step="512" />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label for="set-preset" data-i18n="lblJvmPreset">Default Memory Preset</label>
+                <select id="set-preset" class="select">
+                  <option value="low_end" data-i18n="presetLowEnd">Lite PC</option>
+                  <option value="conquest_zgc" data-i18n="presetConquestZgc">Conquest ZGC</option>
+                  <option value="modpack_g1gc" data-i18n="presetModpackG1gc">Balanced Modpack G1GC</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="set-concurrency" data-i18n="setConcurrencyLbl">Max Concurrent Downloads</label>
+                <input id="set-concurrency" type="number" class="input" min="2" max="24" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="set-default-jvm-args" data-i18n="lblJvmArgs">Extra JVM Arguments</label>
+              <textarea id="set-default-jvm-args" class="textarea"></textarea>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" data-settings-pane="about" style="display: grid; gap: 12px;">
+            <div class="card card-crimson">
+              <div style="display: flex; align-items: center; gap: 14px;">
+                <img src="assets/server-icon.png" style="width: 56px; height: 56px; object-fit: contain;" alt="ConquestMC" />
+                <div>
+                  <h3 style="margin: 0;">Conquest Launcher 3.1.2</h3>
+                  <p class="subtext" data-i18n="aboutDesc">Fast Rust Minecraft Launcher supporting Java Edition and Horizon Rust 26.3.</p>
+                </div>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div class="setting-row-text">
+                <strong>Launcher Updates</strong>
+                <span id="about-update-status">Ready to check conquestmc.top for updates</span>
+              </div>
+              <div class="actions-row">
+                <button type="button" id="about-check-update-btn" class="btn btn-secondary btn-sm">Check Updates</button>
+                <button type="button" id="about-install-update-btn" class="btn btn-primary btn-sm hidden">Install Update</button>
+              </div>
+            </div>
+            <div class="actions-row">
+              <button type="button" id="about-open-site-btn" class="btn btn-secondary">conquestmc.top ↗</button>
+            </div>
+          </div>
+        </form>
+
+        <div class="settings-footer">
+          <button type="button" class="btn btn-secondary" data-close-modal="settings-modal" data-i18n="btnCancel">Cancel</button>
+          <button type="submit" form="settings-form" class="btn btn-primary" data-i18n="btnSaveChanges">Save Changes</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 4: Add Account -->
+  <div id="add-account-modal" class="modal-backdrop hidden">
+    <div class="modal-card account-modal-card">
+      <div class="account-modal-head">
+        <div>
+          <h2 data-i18n="addAccountTitle">Sign In or Add Account</h2>
+          <p class="subtext" style="margin: 3px 0 0;">Connect your Microsoft profile or create a local offline player.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="add-account-modal" aria-label="Close">✕</button>
+      </div>
+
+      <div class="account-modal-sections">
+        <div class="account-option-card account-option-msa">
+          <div class="account-option-head">
+            <span class="account-option-badge account-option-badge-msa" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 21 21" fill="none"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+            </span>
+            <div>
+              <h3 style="margin: 0;" data-i18n="msaTitle">Microsoft Account</h3>
+              <p class="subtext" style="margin: 3px 0 0;" data-i18n="msaDesc">Sign in safely with your Microsoft account to play multiplayer servers and sync official skins.</p>
+            </div>
+          </div>
+          <button type="button" id="btn-msa-webview-login" class="btn btn-primary account-submit-btn">
+            <svg width="16" height="16" viewBox="0 0 21 21" fill="none" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#ffffff" fill-opacity="0.95"/><rect x="11" y="1" width="9" height="9" fill="#ffffff" fill-opacity="0.78"/><rect x="1" y="11" width="9" height="9" fill="#ffffff" fill-opacity="0.78"/><rect x="11" y="11" width="9" height="9" fill="#ffffff" fill-opacity="0.95"/></svg>
+            <span data-i18n="btnSignInMsa">Sign in with Microsoft</span>
+          </button>
+          <div id="msa-webview-status" class="subtext hidden" style="margin-top: 4px; text-align: center;" data-i18n="msaWaitingText">Waiting for Microsoft sign in window...</div>
+        </div>
+
+        <div class="account-option-card">
+          <div class="account-option-head">
+            <span class="account-option-badge" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+            </span>
+            <div>
+              <h3 style="margin: 0;" data-i18n="offlineTitle">Offline Account</h3>
+              <p class="subtext" style="margin: 3px 0 0;" data-i18n="offlineDesc">Play offline or on local LAN servers with a standard OfflinePlayer UUID.</p>
+            </div>
+          </div>
+          <form id="offline-account-form" class="offline-account-form">
+            <div class="offline-input-row">
+              <img id="offline-preview-head" class="player-head account-preview-head" alt="Preview" />
+              <input id="offline-username-input" type="text" class="input" maxlength="16" placeholder="Player username..." required />
+            </div>
+            <button type="submit" class="btn btn-secondary account-submit-btn" data-i18n="btnAddOffline">Add Offline Account</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 5: Manage Accounts -->
+  <div id="manage-accounts-modal" class="modal-backdrop hidden">
+    <div class="modal-card account-modal-card" style="max-width: 580px;">
+      <div class="account-modal-head">
+        <div>
+          <h2 data-i18n="manageAccountsTitle">Manage Accounts</h2>
+          <p class="subtext" style="margin: 3px 0 0;">Switch your active player profile or remove saved accounts.</p>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="manage-accounts-modal" aria-label="Close">✕</button>
+      </div>
+      <div id="manage-accounts-list" class="account-manage-list"></div>
+      <div class="account-modal-footer">
+        <button type="button" class="btn btn-secondary" data-close-modal="manage-accounts-modal" data-i18n="btnClose">Close</button>
+        <button type="button" id="manage-open-add-account-btn" class="btn btn-primary" data-i18n="addAccountBtn">Add Account</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 6: Confirm Deletion -->
+  <div id="confirm-modal" class="modal-backdrop hidden" style="z-index: 110;">
+    <div class="modal-card" style="max-width: 440px;">
+      <h2 id="confirm-modal-title" style="margin: 0 0 10px;" data-i18n="confirmDeleteTitle">Confirm Deletion</h2>
+      <p id="confirm-modal-msg" class="subtext" style="color: var(--text); margin-bottom: 14px;"></p>
+      <label id="confirm-dont-ask-wrap" style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; margin-bottom: 18px; font-size: 13.5px; color: var(--text-muted);">
+        <input id="confirm-dont-ask-chk" type="checkbox" />
+        <span data-i18n="chkDontAskAgain">Do not ask again</span>
+      </label>
+      <div class="actions-row" style="justify-content: flex-end;">
+        <button type="button" id="confirm-cancel-btn" class="btn btn-secondary" data-i18n="btnCancel">Cancel</button>
+        <button type="button" id="confirm-ok-btn" class="btn btn-primary" data-i18n="btnDelete">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 7: Import Modpack -->
+  <div id="import-pack-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 640px;">
+      <div class="view-head" style="margin-bottom: 12px;">
+        <h2 data-i18n="importPackTitle">Import Modpack</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="import-pack-modal">✕</button>
+      </div>
+      <div style="margin-bottom: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+        <button type="button" class="play-shelf-tab active" data-import-tab="archive" data-i18n="importTabArchive">Modpack Archive</button>
+        <button type="button" class="play-shelf-tab" data-import-tab="sklauncher" data-i18n="importTabSklauncher">Import from SKLauncher</button>
+      </div>
+
+      <div id="import-pane-archive" class="form-grid">
+        <div style="display: flex; gap: 8px;">
+          <input id="import-path-input" type="text" class="input mono" readonly placeholder="Select modpack archive" />
+          <button type="button" id="pick-import-file-btn" class="btn btn-secondary" data-i18n="btnPickArchive">Browse Archive</button>
+        </div>
+        <div id="import-preview-box" class="notice-box hidden"></div>
+        <div class="field">
+          <label for="import-custom-name" data-i18n="lblProfileName">Profile Name</label>
+          <input id="import-custom-name" type="text" class="input" />
+        </div>
+        <div class="actions-row" style="justify-content: flex-end;">
+          <button type="button" class="btn btn-secondary" data-close-modal="import-pack-modal" data-i18n="btnCancel">Cancel</button>
+          <button type="button" id="start-import-btn" class="btn btn-primary" disabled data-i18n="btnStartImport">Import and Install</button>
+        </div>
+      </div>
+
+      <div id="import-pane-sklauncher" class="form-grid hidden">
+        <div style="display: flex; gap: 8px;">
+          <input id="sk-dir-input" type="text" class="input mono" placeholder="%APPDATA%\.sklauncher" />
+          <button type="button" id="sk-browse-btn" class="btn btn-secondary btn-sm" data-i18n="skBrowseDirBtn">Browse Folder</button>
+          <button type="button" id="sk-scan-btn" class="btn btn-primary btn-sm" data-i18n="skScanBtn">Scan Folder</button>
+        </div>
+        <div id="sk-instances-list" class="item-list" style="max-height: 360px; overflow-y: auto;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 8: Export Modpack -->
+  <div id="export-pack-modal" class="modal-backdrop hidden">
+    <div class="modal-card" style="max-width: 460px;">
+      <div class="view-head" style="margin-bottom: 10px;">
+        <h2 data-i18n="exportPackTitle">Export Modpack</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="export-pack-modal">✕</button>
+      </div>
+      <p class="subtext" style="margin-bottom: 16px;" data-i18n="exportPackDesc">Choose export format for sharing your profile.</p>
+      <div style="display: grid; gap: 10px;">
+        <button type="button" class="btn btn-primary" data-export-format="mrpack">Modrinth Archive</button>
+        <button type="button" class="btn btn-secondary" data-export-format="curseforge">CurseForge Archive</button>
+        <button type="button" class="btn btn-secondary" data-export-format="prism">Prism Archive</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal 9: Lightbox -->
+  <div id="lightbox-modal" class="modal-backdrop hidden" style="z-index: 115;">
+    <div style="max-width: 90vw; max-height: 90vh; position: relative;">
+      <button type="button" class="btn btn-primary btn-sm" data-close-modal="lightbox-modal" style="position: absolute; top: 10px; right: 10px;">✕</button>
+      <img id="lightbox-img" style="max-width: 90vw; max-height: 85vh; border-radius: 10px; display: block;" alt="Preview" />
+      <div id="lightbox-caption" class="subtext" style="text-align: center; color: #ffffff; margin-top: 8px;"></div>
+    </div>
+  </div>
+
+  <!-- Modal 10: Manual Mod Downloads -->
+  <div id="blocked-mods-modal" class="modal-backdrop hidden" style="z-index: 112;">
+    <div class="modal-card" style="max-width: 560px;">
+      <div class="view-head" style="margin-bottom: 12px;">
+        <h2 data-i18n="blockedModsTitle">Manual Mod Downloads Required</h2>
+        <button type="button" class="btn btn-ghost btn-sm" data-close-modal="blocked-mods-modal">✕</button>
+      </div>
+      <p id="blocked-mods-desc" class="subtext" style="margin-bottom: 12px;">Some mod authors restrict automatic downloads. Open each link below and drop the file into your profile mods folder.</p>
+      <div id="blocked-mods-list" class="item-list" style="max-height: 320px; overflow-y: auto;"></div>
+      <div class="actions-row" style="justify-content: flex-end; margin-top: 14px;">
+        <button type="button" id="blocked-mods-open-folder-btn" class="btn btn-secondary btn-sm" data-i18n="btnOpenFolder">Open Folder</button>
+        <button type="button" class="btn btn-primary btn-sm" data-close-modal="blocked-mods-modal" data-i18n="btnClose">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu -->
+  <div id="conquest-context-menu" class="conquest-context-menu hidden" role="menu"></div>
+
+  <div id="toast-stack" class="toast-stack"></div>
+
+  <script src="vendor/skinview3d.bundle.js"></script>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

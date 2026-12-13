@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Conquest Launcher",
+  "version": "3.1.2",
+  "identifier": "top.conquestmc.launcher",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [
+      {
+        "label": "main",
+        "title": "Conquest Launcher",
+        "width": 1340,
+        "height": 860,
+        "minWidth": 1024,
+        "minHeight": 680,
+        "decorations": false,
+        "shadow": true,
+        "backgroundColor": "#09090b"
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob: asset: http://asset.localhost; connect-src 'self' https://www.conquestmc.top https://conquest-social.mrkim0912051624.workers.dev https://api.modrinth.com https://api.curseforge.com https://piston-meta.mojang.com https://meta.fabricmc.net https://meta.quiltmc.org https://api.adoptium.net https://launchercontent.mojang.com https://textures.minecraft.net https://api.minecraftservices.com"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  }
+}

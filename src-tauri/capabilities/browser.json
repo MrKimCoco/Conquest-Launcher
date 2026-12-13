@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "browser-chrome-capability",
+  "description": "Capabilities isolated strictly to the Conquest Browser toolbar webview",
+  "webviews": ["browser-chrome"],
+  "permissions": [
+    "core:default",
+    "opener:default"
+  ]
+}
