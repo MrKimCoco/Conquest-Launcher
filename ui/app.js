@@ -468,6 +468,8 @@ function previewAppearanceFromModal() {
 }
 
 const BUILTIN_BG_PRESETS = {
+  "preset:ascii-prism": { kind: "ascii", palette: "prism", title: "ASCII Prism", isGif: false },
+  "preset:ascii-crimson": { kind: "ascii", palette: "crimson", title: "ASCII Crimson", isGif: false },
   "preset:cq-forest-rain.jpg": { src: "assets/wallpapers/cq-forest-rain.jpg", title: "Forest Rain", isGif: false },
   "preset:cq-forest-rain.gif": { src: "assets/wallpapers/cq-forest-rain.gif", title: "Forest Rain Animated", isGif: true },
   "preset:cq-dark-fern.png": { src: "assets/wallpapers/cq-dark-fern.png", title: "Dark Fern", isGif: false },
@@ -475,6 +477,224 @@ const BUILTIN_BG_PRESETS = {
   "preset:cq-sakura-path.png": { src: "assets/wallpapers/cq-sakura-path.png", title: "Sakura Path", isGif: false },
   "preset:cq-sakura-path.gif": { src: "assets/wallpapers/cq-sakura-path.gif", title: "Sakura Path Animated", isGif: true },
 };
+
+// =========================================================
+// Obsidian-Prism Animated ASCII Matrix Background Engine
+// =========================================================
+
+const asciiBgState = {
+  raf: 0,
+  palette: null,
+  paused: false,
+  lastFrameTs: 0,
+  cols: 0,
+  rows: 0,
+  chars: [],
+  seeds: [],
+  mouseX: 0.5,
+  mouseY: 0.82,
+  boundResize: false,
+};
+
+const ASCII_GLYPHS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+function resizeAsciiMatrixGrid(canvas) {
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const w = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth));
+  const h = Math.max(240, Math.round(canvas.clientHeight || window.innerHeight));
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const cellW = 10;
+  const cellH = 14;
+  const cols = Math.ceil(w / cellW) + 1;
+  const rows = Math.ceil(h / cellH) + 1;
+  const total = cols * rows;
+  if (total !== asciiBgState.chars.length) {
+    const chars = new Array(total);
+    const seeds = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      chars[i] = ASCII_GLYPHS[(Math.random() * ASCII_GLYPHS.length) | 0];
+      seeds[i] = Math.random() * Math.PI * 2;
+    }
+    asciiBgState.chars = chars;
+    asciiBgState.seeds = seeds;
+  }
+  asciiBgState.cols = cols;
+  asciiBgState.rows = rows;
+  return { w, h, dpr, cellW, cellH };
+}
+
+function drawAsciiMatrixFrame(ts) {
+  if (!asciiBgState.palette) {
+    asciiBgState.raf = 0;
+    return;
+  }
+  asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+  if (asciiBgState.paused || document.hidden) return;
+  if (ts - asciiBgState.lastFrameTs < 36) return;
+  asciiBgState.lastFrameTs = ts;
+
+  const canvas = el("conquest-ascii-canvas");
+  if (!canvas || canvas.classList.contains("hidden")) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+  const w = Math.round(canvas.width / dpr);
+  const h = Math.round(canvas.height / dpr);
+  if (w < 100 || h < 100) return;
+
+  const cellW = 10;
+  const cellH = 14;
+  const cols = asciiBgState.cols;
+  const rows = asciiBgState.rows;
+  const chars = asciiBgState.chars;
+  const seeds = asciiBgState.seeds;
+  const t = ts * 0.001;
+  const isCrimson = asciiBgState.palette === "crimson";
+
+  ctx.save();
+  ctx.scale(dpr, dpr);
+
+  // 1. Deep Obsidian base
+  ctx.fillStyle = isCrimson ? "#09070a" : "#070910";
+  ctx.fillRect(0, 0, w, h);
+
+  // 2. Volumetric bottom caustic glow layers (Obsidian Prism optical waves)
+  const drift1 = (0.5 + 0.24 * Math.sin(t * 0.42)) * w;
+  const drift2 = (0.5 - 0.28 * Math.cos(t * 0.31)) * w;
+  const g1 = ctx.createRadialGradient(drift1, h * 0.96, 12, drift1, h * 0.92, Math.max(w * 0.48, 380));
+  if (isCrimson) {
+    g1.addColorStop(0, "rgba(239, 68, 68, 0.56)");
+    g1.addColorStop(0.42, "rgba(185, 28, 28, 0.22)");
+    g1.addColorStop(1, "rgba(10, 7, 12, 0)");
+  } else {
+    g1.addColorStop(0, "rgba(59, 130, 246, 0.58)");
+    g1.addColorStop(0.42, "rgba(37, 99, 235, 0.24)");
+    g1.addColorStop(1, "rgba(7, 9, 16, 0)");
+  }
+  ctx.fillStyle = g1;
+  ctx.fillRect(0, 0, w, h);
+
+  const g2 = ctx.createRadialGradient(drift2, h * 0.88, 10, drift2, h * 0.86, Math.max(w * 0.38, 300));
+  if (isCrimson) {
+    g2.addColorStop(0, "rgba(251, 113, 133, 0.34)");
+    g2.addColorStop(0.5, "rgba(153, 27, 27, 0.14)");
+    g2.addColorStop(1, "rgba(10, 7, 12, 0)");
+  } else {
+    g2.addColorStop(0, "rgba(96, 165, 250, 0.38)");
+    g2.addColorStop(0.5, "rgba(99, 102, 241, 0.14)");
+    g2.addColorStop(1, "rgba(7, 9, 16, 0)");
+  }
+  ctx.fillStyle = g2;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle ambient character mutation (~1.5% cells shimmer per frame)
+  const mutateCount = Math.max(12, (chars.length * 0.014) | 0);
+  for (let m = 0; m < mutateCount; m++) {
+    const idx = (Math.random() * chars.length) | 0;
+    chars[idx] = ASCII_GLYPHS[(Math.random() * ASCII_GLYPHS.length) | 0];
+  }
+
+  // 3. Render dense monospace ASCII field lit by smooth multi-harmonic caustic waves
+  ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
+  ctx.textBaseline = "top";
+  const mx = asciiBgState.mouseX * cols;
+  const my = asciiBgState.mouseY * rows;
+  const parallaxActive = document.body.classList.contains("bg-parallax-on");
+
+  for (let r = 0; r < rows; r++) {
+    const y = r * cellH;
+    const ny = r / Math.max(1, rows - 1);
+    const baseBottomLift = Math.pow(Math.max(0, (ny - 0.48) / 0.52), 1.85);
+
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      const nx = c / Math.max(1, cols - 1);
+
+      // Layered prism caustic wave heights
+      const crestY =
+        0.74 +
+        0.08 * Math.sin(nx * 6.4 + t * 0.72) +
+        0.045 * Math.cos(nx * 11.2 - t * 0.54) +
+        0.028 * Math.sin(nx * 18.0 + t * 1.15);
+      const distCrest = Math.abs(ny - crestY);
+      const crestEnergy = Math.exp(-Math.pow(distCrest / 0.11, 2));
+
+      // Subtle drifting specular clouds across upper region
+      const shimmer =
+        0.5 +
+        0.5 * Math.sin(nx * 9.5 - t * 0.45 + Math.cos(ny * 7.2 + t * 0.32)) *
+        Math.cos(ny * 5.8 - nx * 4.1 + seeds[idx] * 0.15);
+
+      let cursorLift = 0;
+      if (parallaxActive) {
+        const dx = (c - mx) / 14;
+        const dy = (r - my) / 10;
+        cursorLift = 0.28 * Math.exp(-(dx * dx + dy * dy));
+      }
+
+      const energy = Math.min(1, baseBottomLift * 0.85 + crestEnergy * 0.92 + shimmer * 0.12 + cursorLift);
+
+      if (energy > 0.62) {
+        const hot = (energy - 0.62) / 0.38;
+        ctx.fillStyle = isCrimson
+          ? `rgba(${Math.round(239 + 16 * hot)}, ${Math.round(92 + 135 * hot)}, ${Math.round(92 + 135 * hot)}, ${(0.58 + 0.38 * hot).toFixed(2)})`
+          : `rgba(${Math.round(96 + 136 * hot)}, ${Math.round(165 + 78 * hot)}, 255, ${(0.58 + 0.38 * hot).toFixed(2)})`;
+      } else if (energy > 0.24) {
+        const mid = (energy - 0.24) / 0.38;
+        ctx.fillStyle = isCrimson
+          ? `rgba(${Math.round(148 + 86 * mid)}, ${Math.round(52 + 30 * mid)}, ${Math.round(62 + 24 * mid)}, ${(0.24 + 0.34 * mid).toFixed(2)})`
+          : `rgba(${Math.round(78 + 30 * mid)}, ${Math.round(112 + 54 * mid)}, ${Math.round(176 + 74 * mid)}, ${(0.24 + 0.34 * mid).toFixed(2)})`;
+      } else {
+        const alpha = (0.09 + energy * 0.52).toFixed(2);
+        ctx.fillStyle = isCrimson ? `rgba(176, 148, 158, ${alpha})` : `rgba(148, 163, 194, ${alpha})`;
+      }
+
+      ctx.fillText(chars[idx], c * cellW, y);
+    }
+  }
+  ctx.restore();
+}
+
+function startAsciiMatrixBg(palette = "prism") {
+  const canvas = el("conquest-ascii-canvas");
+  if (!canvas) return;
+  asciiBgState.palette = palette === "crimson" ? "crimson" : "prism";
+  canvas.classList.remove("hidden");
+  resizeAsciiMatrixGrid(canvas);
+  if (!asciiBgState.boundResize) {
+    asciiBgState.boundResize = true;
+    window.addEventListener("resize", () => {
+      if (asciiBgState.palette) {
+        const c = el("conquest-ascii-canvas");
+        if (c) resizeAsciiMatrixGrid(c);
+      }
+    });
+    window.addEventListener(
+      "pointermove",
+      (ev) => {
+        if (!asciiBgState.palette || asciiBgState.paused) return;
+        asciiBgState.mouseX = Math.max(0, Math.min(1, ev.clientX / Math.max(1, window.innerWidth)));
+        asciiBgState.mouseY = Math.max(0, Math.min(1, ev.clientY / Math.max(1, window.innerHeight)));
+      },
+      { passive: true }
+    );
+  }
+  asciiBgState.lastFrameTs = 0;
+  if (!asciiBgState.raf) {
+    asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+  }
+}
+
+function stopAsciiMatrixBg() {
+  asciiBgState.palette = null;
+  if (asciiBgState.raf) {
+    cancelAnimationFrame(asciiBgState.raf);
+    asciiBgState.raf = 0;
+  }
+  el("conquest-ascii-canvas")?.classList.add("hidden");
+}
 
 function syncPresetBgCards(activeKey) {
   for (const btn of document.querySelectorAll("#bg-presets-grid [data-bg-preset]")) {
@@ -485,16 +705,41 @@ function syncPresetBgCards(activeKey) {
 function applyBuiltInPresetBackground(presetKey) {
   const spec = BUILTIN_BG_PRESETS[presetKey];
   if (!spec) {
+    stopAsciiMatrixBg();
     applyCustomBackgroundMedia(null);
     syncPresetBgCards("");
     return;
   }
   const mediaEl = el("conquest-bg-media");
   if (!mediaEl) return;
-  if (state.customBgBlobUrl) {
+  if (state.customBgBlobUrl && state.customBgBlobUrl.startsWith("blob:")) {
     try { URL.revokeObjectURL(state.customBgBlobUrl); } catch {}
-    state.customBgBlobUrl = null;
   }
+
+  if (spec.kind === "ascii") {
+    state.customBgBlobUrl = null;
+    mediaEl.classList.add("hidden");
+    mediaEl.classList.remove("is-upscaled-smooth");
+    mediaEl.removeAttribute("src");
+    state.customBgInfo = {
+      fileName: presetKey,
+      isGif: false,
+      isAscii: true,
+      palette: spec.palette,
+      sizeBytes: 0,
+      naturalWidth: 0,
+      naturalHeight: 0,
+      presetTitle: spec.title,
+      qualityNote: "Live Obsidian Prism ASCII wave canvas",
+    };
+    startAsciiMatrixBg(spec.palette);
+    document.body.classList.add("has-custom-bg");
+    syncPresetBgCards(presetKey);
+    updateCustomBgPreviewCard();
+    return;
+  }
+
+  stopAsciiMatrixBg();
   state.customBgBlobUrl = spec.src;
   state.customBgInfo = {
     fileName: presetKey,
@@ -530,7 +775,16 @@ function updateCustomBgPreviewCard() {
   const subEl = el("set-bg-meta-sub");
   if (!titleEl || !subEl) return;
   const info = state.customBgInfo;
-  if (info && state.customBgBlobUrl) {
+  if (info && info.isAscii) {
+    if (img) {
+      img.removeAttribute("src");
+      img.classList.add("hidden");
+    }
+    clearBtn?.classList.remove("hidden");
+    titleEl.textContent = info.presetTitle || "ASCII Prism";
+    subEl.textContent = info.qualityNote || "Live animated ASCII wave backdrop";
+    syncPresetBgCards(info.fileName);
+  } else if (info && state.customBgBlobUrl) {
     if (img) {
       img.src = state.customBgBlobUrl;
       img.classList.remove("hidden");
@@ -549,7 +803,7 @@ function updateCustomBgPreviewCard() {
     }
     clearBtn?.classList.add("hidden");
     titleEl.textContent = "Default Obsidian Grid";
-    subEl.textContent = "Supports PNG, JPG, WebP and animated GIF up to 25 MB";
+    subEl.textContent = "Supports PNG, JPG, WebP, animated GIF and live ASCII matrix";
     syncPresetBgCards("");
   }
 }
@@ -557,6 +811,7 @@ function updateCustomBgPreviewCard() {
 async function applyCustomBackgroundMedia(payload) {
   const mediaEl = el("conquest-bg-media");
   if (!mediaEl) return;
+  stopAsciiMatrixBg();
 
   if (state.customBgBlobUrl && state.customBgBlobUrl.startsWith("blob:")) {
     try { URL.revokeObjectURL(state.customBgBlobUrl); } catch {}
@@ -2476,6 +2731,7 @@ function syncBackgroundPauseState() {
   const gameActive =
     (state.launchingIds && state.launchingIds.size > 0) ||
     Object.values(state.statuses || {}).some((st) => st === "preparing" || st === "running");
+  asciiBgState.paused = gameActive;
   window.ConquestBg?.setPaused?.(false);
   window.ConquestBg?.setLowPower?.(gameActive);
 }
@@ -5119,7 +5375,18 @@ async function triggerLaunchWorld(instId, folderName) {
       accountId: activeAcc?.id || null,
       taskId,
     });
-    showToast(`Launching world "${folderName}"...`, "ok");
+    const isHorizon = String(inst.engine || "").toLowerCase() === "horizon";
+    const verMatch = String(inst.mcVersion || "").match(/^(\d+)\.(\d+)/);
+    const supportsDirect =
+      isHorizon ||
+      (verMatch && (Number(verMatch[1]) >= 26 || (Number(verMatch[1]) === 1 && Number(verMatch[2]) >= 20))) ||
+      /^2[3-9]w\d+/i.test(String(inst.mcVersion || ""));
+    showToast(
+      supportsDirect
+        ? `Entering world "${folderName}"...`
+        : `Launching Minecraft ${inst.mcVersion} (direct world jump requires 1.20 or newer)`,
+      "ok"
+    );
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
     if (String(err).toLowerCase().includes("cancelled")) showToast("Launch cancelled", "ok");
@@ -5167,6 +5434,9 @@ async function reloadCoreState() {
 }
 
 async function boot() {
+  // Global Brand Logo Expanding Spotlight Search
+  initGlobalBrandSearch();
+
   // Downloads Popover toggle and outside-click close
   el("downloads-trigger-btn")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -7986,8 +8256,8 @@ async function installLauncherUpdate(isAuto = false) {
       filename: info.filename || null,
       sha256: info.sha256 || null,
     });
-    if (cardBtn) cardBtn.textContent = "Installer ready";
-    showToast("Update downloaded and installer started", "ok");
+    if (cardBtn) cardBtn.textContent = "Restarting...";
+    showToast("Applying update and restarting Conquest Launcher", "ok");
   } catch (err) {
     if (cardBtn) {
       cardBtn.disabled = false;
@@ -7999,6 +8269,383 @@ async function installLauncherUpdate(isAuto = false) {
     state.launcherUpdating = false;
     if (btn) btn.disabled = false;
   }
+}
+
+// =========================================================
+// Animated Top-Left Crest Global Search (Profiles, Settings, Worlds, Workshop)
+// =========================================================
+
+const GLOBAL_SEARCH_SETTINGS_INDEX = [
+  { id: "set-language", cat: "general", title: "Display Language", desc: "Switch interface language across 8 locales", keys: "language locale vietnamese english" },
+  { id: "set-startup", cat: "general", title: "Open on System Startup", desc: "Launch automatically with Windows", keys: "startup boot windows autostart" },
+  { id: "set-min-tray", cat: "general", title: "Minimize to System Tray", desc: "Keep app running in tray when closed", keys: "tray minimize background" },
+  { id: "set-min-launch", cat: "general", title: "Minimize on Game Launch", desc: "Hide launcher window when Minecraft starts", keys: "minimize hide launch game" },
+  { id: "set-spotify-enabled", cat: "general", title: "Spotify Music", desc: "Listen to Spotify inside Conquest Launcher", keys: "spotify music audio player song" },
+  { id: "set-auto-check-updates", cat: "general", title: "Automatic Updates", desc: "Check conquestmc.top and update automatically", keys: "update auto version upgrade" },
+  { id: "set-preferred-browser", cat: "general", title: "External Browser", desc: "Choose Brave or Chrome for external links", keys: "browser brave chrome link" },
+  { id: "theme-opt-grid", cat: "appearance", title: "Theme Mode", desc: "Dark obsidian, pure OLED black, light or system", keys: "theme dark light oled mode color" },
+  { id: "accent-swatches", cat: "appearance", title: "Accent Color", desc: "Customize Conquest Crimson and accent highlight", keys: "accent crimson color red highlight" },
+  { id: "bg-presets-grid", cat: "appearance", title: "Custom Background and ASCII Prism", desc: "Choose ASCII Prism, ASCII Crimson, GIF or image wallpaper", keys: "background wallpaper ascii prism matrix gif image" },
+  { id: "set-bg-parallax", cat: "appearance", title: "Dynamic Parallax Background", desc: "Subtle backdrop sway following cursor movement", keys: "parallax motion dynamic sway background" },
+  { id: "set-dock-auto-hide", cat: "appearance", title: "Auto Hide Navigation Bar", desc: "Hide bottom dock automatically and bounce up on hover", keys: "dock hotbar taskbar navigation auto hide" },
+  { id: "set-rail-hold-enabled", cat: "appearance", title: "Hold to Launch Profile", desc: "Hold click on any profile in left rail to start game", keys: "hold click rail profile duration launch" },
+  { id: "horizon-status-card", cat: "java", title: "Horizon Rust Engine", desc: "Manage Horizon Rust Nightly runtime and official assets", keys: "horizon rust nightly 26.3 runtime engine" },
+  { id: "set-ram", cat: "defaults", title: "Default Memory Allocation", desc: "Adjust JVM RAM size and garbage collection preset", keys: "ram memory jvm zgc g1gc performance" },
+  { id: "set-gpu-pref", cat: "gpu", title: "Graphics Adapter", desc: "Select dedicated NVIDIA or AMD GPU for Minecraft", keys: "gpu graphics nvidia amd dedicated fps" },
+  { id: "set-data-dir", cat: "storage", title: "Storage Location", desc: "Inspect cache, worlds, mods and move data directory", keys: "storage folder disk cache path clean" },
+  { id: "set-discord-rpc", cat: "privacy", title: "Discord Rich Presence", desc: "Show active Minecraft profile on Discord status", keys: "discord rpc presence status privacy" },
+  { id: "set-friends-enabled", cat: "privacy", title: "Friends Cloud Sync", desc: "Enable or disable Friends tab and cloud presence", keys: "friends social online sync" },
+  { id: "about-check-update-btn", cat: "about", title: "About and Check Updates", desc: "View launcher build version and check for updates", keys: "about version updates changelog" },
+];
+
+const GLOBAL_SEARCH_QUICK_NAV = [
+  { key: "play", title: "Play", desc: "Open main launch deck and recent worlds", keys: "play home launch lobby" },
+  { key: "profiles", title: "Profiles", desc: "Manage Java Edition and Horizon Rust instances", keys: "profiles instances modpacks" },
+  { key: "modhub", title: "Workshop", desc: "Browse Modrinth and CurseForge mods and modpacks", keys: "workshop mods modpacks shaders resourcepacks" },
+  { key: "skins", title: "Skins", desc: "Customize 3D player skin and capes", keys: "skins cape avatar 3d" },
+  { key: "friends", title: "Friends", desc: "View friends online and join servers together", keys: "friends social requests" },
+  { key: "browser", title: "Browser", desc: "Open single window built in browser", keys: "browser web modrinth curseforge" },
+  { key: "spotify", title: "Open Spotify Music", desc: "Launch Spotify player inside Conquest", keys: "spotify music listen song" },
+  { key: "new-profile", title: "Create New Profile", desc: "Add a new Java or Horizon Rust profile", keys: "new create profile instance" },
+  { key: "ascii-prism", title: "Apply ASCII Prism Background", desc: "Switch immediately to Obsidian Prism ASCII waves", keys: "ascii prism wave background matrix" },
+];
+
+function initGlobalBrandSearch() {
+  const shell = el("brand-search-shell");
+  const trigger = el("brand-search-trigger");
+  const bar = el("brand-search-bar");
+  const input = el("brand-search-input");
+  const clearBtn = el("brand-search-clear");
+  const dropdown = el("brand-search-dropdown");
+  if (!shell || !trigger || !bar || !input || !dropdown) return;
+
+  let isOpen = false;
+  let items = [];
+  let selectedIdx = 0;
+  let remoteTimer = null;
+  let remoteSeq = 0;
+  let remoteHits = [];
+
+  const closeSearch = () => {
+    if (!isOpen) return;
+    isOpen = false;
+    shell.classList.remove("is-open");
+    trigger.setAttribute("aria-expanded", "false");
+    bar.setAttribute("aria-hidden", "true");
+    dropdown.classList.add("hidden");
+    input.blur();
+  };
+
+  const openSearch = () => {
+    el("downloads-popover")?.classList.add("hidden");
+    el("account-popover")?.classList.add("hidden");
+    if (state.spotify?.visible) hideSpotifyDrawer(false);
+    isOpen = true;
+    shell.classList.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+    bar.setAttribute("aria-hidden", "false");
+    dropdown.classList.remove("hidden");
+    renderResults();
+    setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 60);
+  };
+
+  const executeItem = async (entry) => {
+    if (!entry) return;
+    closeSearch();
+    if (entry.kind === "profile") {
+      if (entry.playNow) {
+        await triggerPlayInstance(entry.id);
+      } else {
+        await openInstanceDetail(entry.id, "overview");
+      }
+      return;
+    }
+    if (entry.kind === "world") {
+      await triggerLaunchWorld(entry.instId, entry.folderName);
+      return;
+    }
+    if (entry.kind === "setting") {
+      openSettingsModal(entry.cat);
+      setTimeout(() => {
+        const target = el(entry.id);
+        const row = target?.closest(".setting-row") || target;
+        if (row) {
+          row.scrollIntoView({ behavior: "smooth", block: "center" });
+          row.classList.add("search-flash");
+          setTimeout(() => row.classList.remove("search-flash"), 1600);
+        }
+      }, 120);
+      return;
+    }
+    if (entry.kind === "workshop-hit") {
+      const p = entry.project;
+      await openProjectDetail(p.platform || "modrinth", p.id, p.projectType || "mod", state.activeView || "play");
+      return;
+    }
+    if (entry.kind === "workshop-query") {
+      setView("modhub");
+      const qInput = el("discover-query");
+      if (qInput) qInput.value = entry.query;
+      state.modhubPage = 1;
+      await runModHubSearch();
+      return;
+    }
+    if (entry.kind === "nav") {
+      if (entry.key === "spotify") {
+        await openSpotifyDrawer();
+      } else if (entry.key === "new-profile") {
+        await openNewProfileModal();
+      } else if (entry.key === "ascii-prism") {
+        state.bgPresetDraft = "preset:ascii-prism";
+        if (state.settings) {
+          state.settings.customBgFile = "preset:ascii-prism";
+          invoke("update_settings", { settings: state.settings }).catch(() => {});
+        }
+        applyBuiltInPresetBackground("preset:ascii-prism");
+        showToast("Applied ASCII Prism background", "ok");
+      } else {
+        setView(entry.key);
+      }
+    }
+  };
+
+  const renderResults = () => {
+    const rawQ = input.value.trim();
+    const q = rawQ.toLowerCase();
+    clearBtn?.classList.toggle("hidden", !rawQ);
+
+    const groups = [];
+    items = [];
+
+    if (!q) {
+      const quickEntries = GLOBAL_SEARCH_QUICK_NAV.slice(0, 7).map((n) => ({
+        kind: "nav",
+        key: n.key,
+        title: n.title,
+        desc: n.desc,
+        tag: "Jump",
+      }));
+      groups.push({ label: "Quick Access", entries: quickEntries });
+
+      const recentProfiles = (state.instances || []).slice(0, 4).map((inst) => ({
+        kind: "profile",
+        id: inst.id,
+        title: inst.name,
+        desc: `${inst.mcVersion} · ${inst.engine === "horizon" ? "Horizon Rust" : inst.loader}`,
+        icon: resolveInstanceIconSrc(inst.icon),
+        tag: "Profile",
+      }));
+      if (recentProfiles.length) groups.push({ label: "Profiles", entries: recentProfiles });
+    } else {
+      const profMatches = (state.instances || [])
+        .filter((inst) => `${inst.name} ${inst.mcVersion} ${inst.loader} ${inst.engine}`.toLowerCase().includes(q))
+        .slice(0, 5)
+        .map((inst) => ({
+          kind: "profile",
+          id: inst.id,
+          title: inst.name,
+          desc: `${inst.mcVersion} · ${inst.engine === "horizon" ? "Horizon Rust" : inst.loader}`,
+          icon: resolveInstanceIconSrc(inst.icon),
+          tag: "Profile",
+        }));
+      if (profMatches.length) groups.push({ label: "Profiles", entries: profMatches });
+
+      const worldMatches = [];
+      for (const [instId, wList] of Object.entries(state.commandDeckWorlds || {})) {
+        if (!Array.isArray(wList)) continue;
+        const owner = state.instances.find((i) => i.id === instId);
+        for (const w of wList) {
+          if (`${w.displayName || ""} ${w.folderName || ""}`.toLowerCase().includes(q)) {
+            worldMatches.push({
+              kind: "world",
+              instId,
+              folderName: w.folderName,
+              title: w.displayName || w.folderName,
+              desc: owner ? `World in ${owner.name}` : "Saved World",
+              icon: w.iconDataUrl || (owner ? resolveInstanceIconSrc(owner.icon) : ""),
+              tag: "Play World",
+            });
+          }
+        }
+      }
+      if (worldMatches.length) groups.push({ label: "Worlds", entries: worldMatches.slice(0, 4) });
+
+      const setMatches = GLOBAL_SEARCH_SETTINGS_INDEX
+        .filter((s) => `${s.title} ${s.desc} ${s.keys}`.toLowerCase().includes(q))
+        .slice(0, 5)
+        .map((s) => ({
+          kind: "setting",
+          id: s.id,
+          cat: s.cat,
+          title: s.title,
+          desc: s.desc,
+          tag: "Settings",
+        }));
+      if (setMatches.length) groups.push({ label: "Settings", entries: setMatches });
+
+      const navMatches = GLOBAL_SEARCH_QUICK_NAV
+        .filter((n) => `${n.title} ${n.desc} ${n.keys}`.toLowerCase().includes(q))
+        .slice(0, 4)
+        .map((n) => ({
+          kind: "nav",
+          key: n.key,
+          title: n.title,
+          desc: n.desc,
+          tag: "Action",
+        }));
+      if (navMatches.length) groups.push({ label: "Actions", entries: navMatches });
+
+      const workshopEntries = remoteHits.slice(0, 4).map((p) => ({
+        kind: "workshop-hit",
+        project: p,
+        title: p.title || p.slug || "Project",
+        desc: p.summary || p.description || p.author || "Workshop",
+        icon: p.iconUrl || "",
+        tag: p.projectType === "modpack" ? "Modpack" : "Mod",
+      }));
+      workshopEntries.push({
+        kind: "workshop-query",
+        query: rawQ,
+        title: `Search Workshop for "${rawQ}"`,
+        desc: "Browse mods, modpacks, shaders and resource packs",
+        tag: "Workshop",
+      });
+      groups.push({ label: "Workshop", entries: workshopEntries });
+    }
+
+    if (groups.length === 0) {
+      dropdown.innerHTML = `<div class="gs-empty">No matching profiles, settings or mods found</div>`;
+      return;
+    }
+
+    let html = "";
+    for (const g of groups) {
+      html += `<div class="gs-group-label">${escapeHtml(g.label)}</div>`;
+      for (const entry of g.entries) {
+        const idx = items.length;
+        items.push(entry);
+        const iconHtml = entry.icon
+          ? `<img src="${escapeHtml(entry.icon)}" alt="" />`
+          : entry.kind === "setting"
+          ? `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9"/></svg>`
+          : `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>`;
+        html += `
+          <button type="button" class="gs-item ${idx === selectedIdx ? "is-selected" : ""}" data-gs-idx="${idx}" role="option">
+            <span class="gs-item-icon">${iconHtml}</span>
+            <div class="gs-item-meta">
+              <strong>${escapeHtml(entry.title)}</strong>
+              <span>${escapeHtml(entry.desc || "")}</span>
+            </div>
+            <span class="gs-item-tag">${escapeHtml(entry.tag || "")}</span>
+          </button>`;
+      }
+    }
+    if (selectedIdx >= items.length) selectedIdx = 0;
+    dropdown.innerHTML = html;
+  };
+
+  trigger.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (isOpen) closeSearch();
+    else openSearch();
+  });
+
+  clearBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    input.value = "";
+    remoteHits = [];
+    selectedIdx = 0;
+    renderResults();
+    input.focus();
+  });
+
+  input.addEventListener("input", () => {
+    selectedIdx = 0;
+    remoteHits = [];
+    renderResults();
+    const q = input.value.trim();
+    if (remoteTimer) clearTimeout(remoteTimer);
+    if (q.length >= 2) {
+      const mySeq = ++remoteSeq;
+      remoteTimer = setTimeout(async () => {
+        try {
+          const [modsRes, packsRes] = await Promise.allSettled([
+            invoke("search_content", {
+              platform: "modrinth",
+              query: q,
+              projectType: "mod",
+              mcVersion: null,
+              loader: null,
+              categories: null,
+              sort: "relevance",
+              offset: 0,
+              limit: 2,
+            }),
+            invoke("search_content", {
+              platform: "modrinth",
+              query: q,
+              projectType: "modpack",
+              mcVersion: null,
+              loader: null,
+              categories: null,
+              sort: "relevance",
+              offset: 0,
+              limit: 2,
+            }),
+          ]);
+          if (mySeq !== remoteSeq || !isOpen) return;
+          const mHits = modsRes.status === "fulfilled" && Array.isArray(modsRes.value?.hits) ? modsRes.value.hits : [];
+          const pHits = packsRes.status === "fulfilled" && Array.isArray(packsRes.value?.hits) ? packsRes.value.hits : [];
+          remoteHits = [...pHits, ...mHits];
+          renderResults();
+        } catch {}
+      }, 240);
+    }
+  });
+
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeSearch();
+      return;
+    }
+    if (!items.length) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      selectedIdx = (selectedIdx + 1) % items.length;
+      renderResults();
+      dropdown.querySelector(`[data-gs-idx="${selectedIdx}"]`)?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      selectedIdx = (selectedIdx - 1 + items.length) % items.length;
+      renderResults();
+      dropdown.querySelector(`[data-gs-idx="${selectedIdx}"]`)?.scrollIntoView({ block: "nearest" });
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      executeItem(items[selectedIdx]);
+    }
+  });
+
+  dropdown.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-gs-idx]");
+    if (!btn) return;
+    const idx = Number(btn.getAttribute("data-gs-idx"));
+    executeItem(items[idx]);
+  });
+
+  document.addEventListener("click", (e) => {
+    if (isOpen && !shell.contains(e.target)) closeSearch();
+  });
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      e.preventDefault();
+      if (isOpen) closeSearch();
+      else openSearch();
+    }
+  });
 }
 
 document.addEventListener("DOMContentLoaded", boot);

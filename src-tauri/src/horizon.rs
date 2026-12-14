@@ -483,6 +483,7 @@ pub fn build_horizon_client_args(
     use_msa_session: bool,
     player_name: &str,
     quick_play_server: Option<&str>,
+    quick_play_world: Option<&str>,
 ) -> Vec<String> {
     let mut args = vec![
         "--resources".into(),
@@ -512,7 +513,13 @@ pub fn build_horizon_client_args(
             clean_name.to_string()
         });
     }
-    if let Some(srv) = quick_play_server.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(world) = quick_play_world
+        .map(str::trim)
+        .filter(|w| !w.is_empty() && !w.contains('/') && !w.contains('\\') && *w != "." && *w != "..")
+    {
+        args.push("--quickPlaySingleplayer".into());
+        args.push(world.to_string());
+    } else if let Some(srv) = quick_play_server.map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--quickPlayMultiplayer".into());
         args.push(srv.to_string());
     }
@@ -1715,14 +1722,22 @@ pub async fn launch_horizon_instance(
     let gpu_mode = resolve_effective_gpu_mode(inst.gpu_preference.as_deref(), settings);
     let _ = apply_windows_gpu_preference(&bundle.client_bin, gpu_mode);
 
-    let active_server = match &target {
-        LaunchTarget::QuickPlayMultiplayer(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
-        _ => inst
-            .quick_play_server
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from),
+    let active_world = match &target {
+        LaunchTarget::QuickPlaySingleplayer(w) if !w.trim().is_empty() => Some(w.trim().to_string()),
+        _ => None,
+    };
+    let active_server = if active_world.is_some() {
+        None
+    } else {
+        match &target {
+            LaunchTarget::QuickPlayMultiplayer(s) if !s.trim().is_empty() => Some(s.trim().to_string()),
+            _ => inst
+                .quick_play_server
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from),
+        }
     };
 
     let msa_token = account
@@ -1743,6 +1758,7 @@ pub async fn launch_horizon_instance(
         use_msa,
         &account.public.username,
         active_server.as_deref(),
+        active_world.as_deref(),
     );
 
     let mut cmd = Command::new(&bundle.client_bin);
@@ -2050,6 +2066,7 @@ mod tests {
             true,
             "PlayerOne",
             Some("play.conquestmc.top"),
+            None,
         );
         assert!(msa_args.iter().any(|a| a == "--session-stdin"));
         assert!(msa_args.iter().any(|a| a == "--quickPlayMultiplayer"));
@@ -2063,6 +2080,7 @@ mod tests {
             true,
             false,
             "OfflineHero",
+            None,
             None,
         );
         assert!(off_sp.iter().any(|a| a == "--fullscreen"));
@@ -2080,10 +2098,26 @@ mod tests {
             false,
             "OfflineHero",
             Some("play.conquestmc.top"),
+            None,
         );
         assert!(off_mp.iter().any(|a| a == "--name"));
         assert!(off_mp.iter().any(|a| a == "OfflineHero"));
         assert!(!off_mp.iter().any(|a| a == "--developer-single-player"));
+
+        let world_args = build_horizon_client_args(
+            &res,
+            &game,
+            1280,
+            720,
+            false,
+            false,
+            "OfflineHero",
+            Some("play.conquestmc.top"),
+            Some("New World"),
+        );
+        assert!(world_args.iter().any(|a| a == "--quickPlaySingleplayer"));
+        assert!(world_args.iter().any(|a| a == "New World"));
+        assert!(!world_args.iter().any(|a| a == "--quickPlayMultiplayer"));
     }
 
     #[test]

@@ -188,6 +188,16 @@ pub async fn check_launcher_update(
     })
 }
 
+pub struct UpdateLaunchOutcome {
+    pub path: PathBuf,
+    pub should_exit: bool,
+}
+
+pub fn is_setup_installer_filename(fname: &str) -> bool {
+    let lower = fname.trim().to_ascii_lowercase();
+    lower.contains("setup") || lower.contains("installer") || lower.ends_with(".msi")
+}
+
 pub async fn download_and_launch_update(
     client: &reqwest::Client,
     storage: &Storage,
@@ -197,29 +207,35 @@ pub async fn download_and_launch_update(
     task_id: &str,
     progress: Option<ProgressCallback>,
     cancel: Option<Arc<AtomicBool>>,
-) -> AppResult<PathBuf> {
+) -> AppResult<UpdateLaunchOutcome> {
     let trimmed = download_url.trim();
     if !trimmed.starts_with("https://") {
         return Err(LauncherError::Validation(
             "Update download URL must use HTTPS".into(),
         ));
     }
-    let fname = filename
+    let raw_fname = filename
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
-        .unwrap_or("Conquest-Launcher-Setup.exe");
+        .unwrap_or("conquest-launcher.exe");
+    let is_setup = is_setup_installer_filename(raw_fname);
+    let fname = if is_setup {
+        raw_fname.to_string()
+    } else {
+        "conquest-launcher-update.exe".to_string()
+    };
     let updates_dir = storage.meta_root().join("updates");
     std::fs::create_dir_all(&updates_dir)?;
-    let dest = updates_dir.join(fname);
+    let dest = updates_dir.join(&fname);
 
     if let Some(cb) = &progress {
         cb(DownloadProgressEvent {
             task_id: task_id.to_string(),
-            stage: format!("Downloading update {fname}"),
-            completed: 10,
+            stage: format!("Downloading update {raw_fname}"),
+            completed: 15,
             total: 100,
-            current_file: fname.to_string(),
-            percent: 10.0,
+            current_file: raw_fname.to_string(),
+            percent: 15.0,
         });
     }
 
@@ -237,22 +253,49 @@ pub async fn download_and_launch_update(
     if let Some(cb) = &progress {
         cb(DownloadProgressEvent {
             task_id: task_id.to_string(),
-            stage: "Launching installer".into(),
+            stage: "Applying update and restarting".into(),
             completed: 100,
             total: 100,
-            current_file: fname.to_string(),
+            current_file: raw_fname.to_string(),
             percent: 100.0,
         });
     }
 
     #[cfg(windows)]
     {
-        std::process::Command::new(&dest).spawn().map_err(|e| {
-            LauncherError::Other(format!("Failed to launch update installer: {e}"))
-        })?;
+        if is_setup {
+            // Silent NSIS fallback: no interactive wizard window.
+            std::process::Command::new(&dest)
+                .arg("/S")
+                .spawn()
+                .map_err(|e| {
+                    LauncherError::Other(format!("Failed to launch update installer: {e}"))
+                })?;
+        } else if let Ok(current_exe) = std::env::current_exe() {
+            if current_exe != dest {
+                std::process::Command::new(&dest)
+                    .arg("--apply-update")
+                    .arg(&current_exe)
+                    .spawn()
+                    .map_err(|e| {
+                        LauncherError::Other(format!("Failed to apply in-place update: {e}"))
+                    })?;
+            } else {
+                std::process::Command::new(&dest).spawn().map_err(|e| {
+                    LauncherError::Other(format!("Failed to launch updated launcher: {e}"))
+                })?;
+            }
+        } else {
+            std::process::Command::new(&dest).spawn().map_err(|e| {
+                LauncherError::Other(format!("Failed to launch updated launcher: {e}"))
+            })?;
+        }
     }
 
-    Ok(dest)
+    Ok(UpdateLaunchOutcome {
+        path: dest,
+        should_exit: true,
+    })
 }
 
 #[cfg(test)]
@@ -265,5 +308,13 @@ mod tests {
         assert!(is_newer_version("3.0.0", "3.0.1"));
         assert!(!is_newer_version("3.0.0", "3.0.0"));
         assert!(!is_newer_version("3.0.0", "2.9.9"));
+    }
+
+    #[test]
+    fn distinguishes_direct_exe_from_setup_installer() {
+        assert!(!is_setup_installer_filename("conquest-launcher.exe"));
+        assert!(!is_setup_installer_filename("Conquest-Launcher-3.1.4.exe"));
+        assert!(is_setup_installer_filename("Conquest-Launcher-3.1.4-x64-setup.exe"));
+        assert!(is_setup_installer_filename("conquest-installer.exe"));
     }
 }

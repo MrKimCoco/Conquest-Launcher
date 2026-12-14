@@ -220,7 +220,19 @@ pub fn classify_log_level(line: &str) -> &'static str {
 }
 
 fn supports_modern_quick_play(mc_version: &str) -> bool {
-    let parts: Vec<u32> = mc_version
+    let trimmed = mc_version.trim().to_ascii_lowercase();
+    if let Some((yr, rest)) = trimmed.split_once('w') {
+        if let (Ok(y), Ok(w)) = (
+            yr.parse::<u32>(),
+            rest.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse::<u32>(),
+        ) {
+            return y > 23 || (y == 23 && w >= 14);
+        }
+    }
+    let parts: Vec<u32> = trimmed
         .split(|c: char| !c.is_ascii_digit())
         .filter(|s| !s.is_empty())
         .take(3)
@@ -516,7 +528,10 @@ pub fn build_launch_args_with_target(
         }
         LaunchTarget::QuickPlaySingleplayer(raw_world) => {
             let world = raw_world.trim();
-            if !world.is_empty() && supports_modern_quick_play(&inst.mc_version) {
+            if !world.is_empty()
+                && supports_modern_quick_play(&inst.mc_version)
+                && !game_args.iter().any(|a| a == "--quickPlaySingleplayer")
+            {
                 game_args.push("--quickPlaySingleplayer".into());
                 game_args.push(world.to_string());
             }

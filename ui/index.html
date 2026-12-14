@@ -11,9 +11,10 @@
   <link rel="stylesheet" href="theme.css" />
 </head>
 <body data-theme="dark">
-  <!-- Custom Wallpaper / Animated GIF + Dynamic Parallax Stage -->
+  <!-- Custom Wallpaper / Animated GIF + Obsidian-Prism ASCII Matrix + Dynamic Parallax Stage -->
   <div id="conquest-bg-stage" class="conquest-bg-stage" aria-hidden="true">
     <img id="conquest-bg-media" class="conquest-bg-media hidden" alt="" decoding="async" />
+    <canvas id="conquest-ascii-canvas" class="conquest-ascii-canvas hidden"></canvas>
     <div class="conquest-bg-scrim"></div>
   </div>
 
@@ -29,8 +30,16 @@
   <div class="app-frame">
     <!-- Slim Top Status Bar (Approach A) -->
     <header id="app-titlebar" class="app-titlebar" data-tauri-drag-region>
-      <div class="titlebar-brand" data-tauri-drag-region>
-        <img class="titlebar-crest" src="assets/server-icon.png" alt="ConquestMC" />
+      <div id="brand-search-shell" class="brand-search-shell">
+        <button type="button" id="brand-search-trigger" class="brand-search-trigger" title="Search Conquest" aria-label="Search Conquest" aria-expanded="false">
+          <img class="titlebar-crest" src="assets/server-icon.png" alt="ConquestMC" />
+        </button>
+        <div id="brand-search-bar" class="brand-search-bar" aria-hidden="true">
+          <svg class="brand-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input id="brand-search-input" type="text" class="brand-search-input" placeholder="Search profiles, settings, mods..." autocomplete="off" spellcheck="false" />
+          <button type="button" id="brand-search-clear" class="brand-search-clear hidden" title="Clear search" aria-label="Clear search">✕</button>
+        </div>
+        <div id="brand-search-dropdown" class="brand-search-dropdown hidden" role="listbox" aria-label="Search Results"></div>
       </div>
 
       <div class="titlebar-spacer" data-tauri-drag-region></div>
@@ -782,7 +791,7 @@
     <!-- Bottom-Left Floating Launcher Update Card -->
     <div id="launcher-update-card" class="launcher-update-card hidden" role="status" aria-live="polite">
       <strong id="update-card-title" class="update-card-title">A new version is available</strong>
-      <span id="update-card-version" class="update-card-version">Launcher 3.1.3</span>
+      <span id="update-card-version" class="update-card-version">Launcher 3.1.4</span>
       <div id="update-card-progress" class="update-card-progress hidden">
         <div id="update-card-progress-fill" class="update-card-progress-fill"></div>
       </div>
@@ -1080,6 +1089,16 @@
                     <div class="bg-preset-thumb bg-preset-default"></div>
                     <span>Default Grid</span>
                   </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:ascii-prism">
+                    <div class="bg-preset-thumb bg-preset-ascii-prism" aria-hidden="true"><span>0F9A4E<br/>7C2B1D</span></div>
+                    <em class="bg-preset-badge bg-preset-badge-live">LIVE</em>
+                    <span>ASCII Prism</span>
+                  </button>
+                  <button type="button" class="bg-preset-card" data-bg-preset="preset:ascii-crimson">
+                    <div class="bg-preset-thumb bg-preset-ascii-crimson" aria-hidden="true"><span>C9E17A<br/>4B8F20</span></div>
+                    <em class="bg-preset-badge bg-preset-badge-live">LIVE</em>
+                    <span>ASCII Crimson</span>
+                  </button>
                   <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-forest-rain.jpg">
                     <img class="bg-preset-thumb" src="assets/wallpapers/cq-forest-rain.jpg" alt="Forest Rain" />
                     <span>Forest Rain</span>
@@ -1334,7 +1353,7 @@
               <div style="display: flex; align-items: center; gap: 14px;">
                 <img src="assets/server-icon.png" style="width: 56px; height: 56px; object-fit: contain;" alt="ConquestMC" />
                 <div>
-                  <h3 style="margin: 0;">Conquest Launcher 3.1.3</h3>
+                  <h3 style="margin: 0;">Conquest Launcher 3.1.4</h3>
                   <p class="subtext" data-i18n="aboutDesc">Fast Rust Minecraft Launcher supporting Java Edition and Horizon Rust 26.3.</p>
                 </div>
               </div>

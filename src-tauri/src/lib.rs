@@ -1933,7 +1933,21 @@ async fn download_and_install_update(
     )
     .await;
     state.tasks.finish(&task_id);
-    res.map(|p| p.to_string_lossy().to_string())
+    let outcome = res?;
+    let path_str = outcome.path.to_string_lossy().to_string();
+    if outcome.should_exit {
+        state.discord_rpc.clear();
+        if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
+            let _ = bw.close();
+        }
+        shutdown_spotify_webview(&app, &state.spotify_state);
+        let app_exit = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+            app_exit.exit(0);
+        });
+    }
+    Ok(path_str)
 }
 
 #[tauri::command]
