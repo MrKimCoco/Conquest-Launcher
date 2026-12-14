@@ -316,7 +316,10 @@ mod tests {
     fn distinguishes_direct_exe_from_setup_installer() {
         assert!(!is_setup_installer_filename("conquest-launcher.exe"));
         assert!(!is_setup_installer_filename("Conquest-Launcher-3.1.4.exe"));
+        assert!(!is_setup_installer_filename("ConquestLauncher-3.1.6.exe"));
+        assert!(!is_setup_installer_filename("Conquest Launcher.exe"));
         assert!(is_setup_installer_filename("Conquest-Launcher-3.1.4-x64-setup.exe"));
+        assert!(is_setup_installer_filename("ConquestLauncher-3.1.6-setup.exe"));
         assert!(is_setup_installer_filename("conquest-installer.exe"));
     }
 }

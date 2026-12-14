@@ -56,6 +56,10 @@ fn is_launcher_process_name(name: &str) -> bool {
         || lower == "conquest-launcher"
         || lower == "conquest-launcher-update.exe"
         || lower == "conquest-launcher-update"
+        || lower == "conquest launcher.exe"
+        || lower == "conquest launcher"
+        || (lower.starts_with("conquestlauncher")
+            && (lower.ends_with(".exe") || !lower.contains('.')))
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
@@ -73,10 +77,16 @@ fn paths_match(a: &Path, b: &Path) -> bool {
 fn default_installed_exe() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .map(|dir| dir.join("Conquest Launcher").join("conquest-launcher.exe"))
-            .filter(|p| p.exists())
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)?
+            .join("Conquest Launcher");
+        for name in ["Conquest Launcher.exe", "conquest-launcher.exe"] {
+            let candidate = base.join(name);
+            if candidate.exists() {
+                return Some(candidate);
+            }
+        }
+        None
     }
     #[cfg(not(windows))]
     {
@@ -310,6 +320,8 @@ mod tests {
 
         assert!(is_launcher_process_name("conquest-launcher.exe"));
         assert!(is_launcher_process_name("Conquest-Launcher-Update.EXE"));
+        assert!(is_launcher_process_name("Conquest Launcher.exe"));
+        assert!(is_launcher_process_name("ConquestLauncher-3.1.6.exe"));
         assert!(!is_launcher_process_name("javaw.exe"));
         assert!(!is_launcher_process_name("horizon-client.exe"));
     }
