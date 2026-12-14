@@ -5491,7 +5491,7 @@ async function boot() {
         }
         if (cardBtn) {
           cardBtn.disabled = true;
-          cardBtn.textContent = pct >= 100 ? "Launching installer..." : `Downloading ${pct}%`;
+          cardBtn.textContent = pct >= 100 ? "Restarting..." : `Downloading ${pct}%`;
         }
       }
       scheduleRenderActiveTasks();

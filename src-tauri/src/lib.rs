@@ -1941,10 +1941,18 @@ async fn download_and_install_update(
             let _ = bw.close();
         }
         shutdown_spotify_webview(&app, &state.spotify_state);
+        if let Some(win) = app.get_window("main") {
+            let _ = win.hide();
+        }
         let app_exit = app.clone();
         tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(220)).await;
+            tokio::time::sleep(std::time::Duration::from_millis(140)).await;
             app_exit.exit(0);
+        });
+        // Hard-exit watchdog guarantees the old launcher always terminates even if tray/webview stalls.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+            std::process::exit(0);
         });
     }
     Ok(path_str)

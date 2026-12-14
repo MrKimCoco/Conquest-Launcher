@@ -276,6 +276,8 @@ pub async fn download_and_launch_update(
                 std::process::Command::new(&dest)
                     .arg("--apply-update")
                     .arg(&current_exe)
+                    .arg("--parent-pid")
+                    .arg(std::process::id().to_string())
                     .spawn()
                     .map_err(|e| {
                         LauncherError::Other(format!("Failed to apply in-place update: {e}"))

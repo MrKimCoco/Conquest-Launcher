@@ -456,8 +456,8 @@ h3 {
 }
 
 .titlebar-crest {
-  width: 32px;
-  height: 32px;
+  width: 36px;
+  height: 36px;
   object-fit: contain;
   flex-shrink: 0;
   transition: transform 220ms var(--ease-ui), filter 220ms var(--ease-ui);
@@ -4584,8 +4584,8 @@ body[data-theme="light"] .spotify-drawer {
 }
 
 .brand-search-trigger {
-  width: 34px;
-  height: 34px;
+  width: 40px;
+  height: 40px;
   padding: 0;
   border-radius: 10px;
   border: 1px solid transparent;
@@ -4618,7 +4618,7 @@ body[data-theme="light"] .spotify-drawer {
 
 .brand-search-bar {
   width: 0;
-  height: 34px;
+  height: 40px;
   opacity: 0;
   overflow: hidden;
   pointer-events: none;
