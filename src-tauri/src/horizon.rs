@@ -426,15 +426,13 @@ pub fn discover_official_minecraft_dir(
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(home) = std::env::var("HOME") {
-            candidates.push(PathBuf::from(home).join("Library/Application Support/minecraft"));
-        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        candidates.extend(official_minecraft_candidates_for_os("macos", home.as_deref(), None));
     }
     #[cfg(target_os = "linux")]
     {
-        if let Ok(home) = std::env::var("HOME") {
-            candidates.push(PathBuf::from(home).join(".minecraft"));
-        }
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        candidates.extend(official_minecraft_candidates_for_os("linux", home.as_deref(), None));
     }
 
     let mut fallback_dir: Option<PathBuf> = None;
@@ -939,9 +937,14 @@ pub async fn install_horizon_runtime(
         _ => None,
     };
 
+    let archive_ext = if release.asset_name.ends_with(".tar.gz") || release.asset_name.ends_with(".tgz") {
+        ".tar.gz"
+    } else {
+        ".zip"
+    };
     let tmp_archive = storage
         .meta_root()
-        .join(format!("horizon-{}.zip", sanitize_tag_dir(&release.tag)));
+        .join(format!("horizon-{}{archive_ext}", sanitize_tag_dir(&release.tag)));
 
     if let Some(cb) = progress.clone() {
         download_file_with_progress(
@@ -1004,16 +1007,25 @@ pub async fn install_horizon_runtime(
     }
     let tmp_clone = tmp_archive.clone();
     let vdir_clone = version_dir.clone();
-    tokio::task::spawn_blocking(move || extract_zip_archive(&tmp_clone, &vdir_clone))
-        .await
-        .map_err(|e| LauncherError::Other(e.to_string()))??;
+    let is_tgz = archive_ext == ".tar.gz";
+    tokio::task::spawn_blocking(move || {
+        if is_tgz {
+            crate::java::extract_tar_gz_safe(&tmp_clone, &vdir_clone, false)
+        } else {
+            extract_zip_archive(&tmp_clone, &vdir_clone)
+        }
+    })
+    .await
+    .map_err(|e| LauncherError::Other(e.to_string()))??;
     let _ = std::fs::remove_file(&tmp_archive);
 
-    if find_horizon_bundle(&version_dir).is_none() {
+    let Some(bundle) = find_horizon_bundle(&version_dir) else {
         return Err(LauncherError::NotFound(
             "Horizon archive did not contain horizon-client and horizon-prepare executables".into(),
         ));
-    }
+    };
+    crate::java::set_unix_executable(&bundle.prepare_bin);
+    crate::java::set_unix_executable(&bundle.client_bin);
 
     let root = horizon_root_dir(storage);
     std::fs::create_dir_all(&root)?;
@@ -1053,6 +1065,36 @@ fn java_home_from_exe(java_exe: &Path) -> Option<PathBuf> {
     java_exe.parent()?.parent().map(Path::to_path_buf)
 }
 
+#[cfg_attr(windows, allow(dead_code))]
+fn official_minecraft_candidates_for_os(
+    target_os: &str,
+    home: Option<&Path>,
+    appdata: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    match target_os {
+        "windows" => {
+            if let Some(a) = appdata {
+                out.push(a.join(".minecraft"));
+            }
+        }
+        "macos" => {
+            if let Some(h) = home {
+                out.push(h.join("Library/Application Support/minecraft"));
+                out.push(h.join("Library/Application Support/PrismLauncher"));
+            }
+        }
+        _ => {
+            if let Some(h) = home {
+                out.push(h.join(".minecraft"));
+                out.push(h.join(".var/app/com.mojang.Minecraft/.minecraft"));
+                out.push(h.join(".local/share/PrismLauncher"));
+            }
+        }
+    }
+    out
+}
+
 fn find_official_launcher_java_25() -> Option<PathBuf> {
     #[cfg(windows)]
     {
@@ -1079,6 +1121,27 @@ fn find_official_launcher_java_25() -> Option<PathBuf> {
         for home in bases {
             if home.join("bin").join("java.exe").is_file() {
                 return Some(home);
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            let rt = home.join("Library/Application Support/minecraft/runtime/java-runtime-epsilon");
+            for arch_dir in ["mac-os-arm64", "mac-os"] {
+                let candidate = rt.join(arch_dir).join("java-runtime-epsilon/jre.bundle/Contents/Home");
+                if candidate.join("bin/java").is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            let candidate = home.join(".minecraft/runtime/java-runtime-epsilon/linux/java-runtime-epsilon");
+            if candidate.join("bin/java").is_file() {
+                return Some(candidate);
             }
         }
     }
@@ -2136,5 +2199,28 @@ mod tests {
 
         let bad_arg = diagnose_horizon_failure(Some(2), "Horizon: --unknown: unexpected option");
         assert!(bad_arg.as_deref().unwrap_or("").contains("Launch API"));
+    }
+
+    #[test]
+    fn resolves_official_minecraft_dirs_per_os() {
+        let mac = official_minecraft_candidates_for_os("macos", Some(Path::new("/Users/alex")), None);
+        assert!(mac
+            .iter()
+            .any(|p| p.ends_with("Library/Application Support/minecraft")));
+
+        let lin = official_minecraft_candidates_for_os("linux", Some(Path::new("/home/alex")), None);
+        assert!(lin.iter().any(|p| p == Path::new("/home/alex/.minecraft")));
+        assert!(lin
+            .iter()
+            .any(|p| p.ends_with(".var/app/com.mojang.Minecraft/.minecraft")));
+
+        let win = official_minecraft_candidates_for_os(
+            "windows",
+            None,
+            Some(Path::new(r"C:\Users\alex\AppData\Roaming")),
+        );
+        assert!(win
+            .iter()
+            .any(|p| p == Path::new(r"C:\Users\alex\AppData\Roaming\.minecraft")));
     }
 }

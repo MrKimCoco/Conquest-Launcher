@@ -1,5 +1,6 @@
-#[cfg(windows)]
+#[cfg(any(windows, unix))]
 use std::io::{Read, Write};
+use std::path::PathBuf;
 use std::sync::Mutex;
 
 use chrono::Utc;
@@ -30,6 +31,8 @@ struct PresenceSession {
 struct DiscordRpcInner {
     #[cfg(windows)]
     pipe: Option<std::fs::File>,
+    #[cfg(unix)]
+    pipe: Option<std::os::unix::net::UnixStream>,
     session: Option<PresenceSession>,
     launcher_started_at: i64,
     enabled: bool,
@@ -51,7 +54,7 @@ impl Default for DiscordRpcManager {
         Self {
             client_id,
             inner: Mutex::new(DiscordRpcInner {
-                #[cfg(windows)]
+                #[cfg(any(windows, unix))]
                 pipe: None,
                 session: None,
                 launcher_started_at: Utc::now().timestamp(),
@@ -189,8 +192,22 @@ pub fn validate_ipc_response_frame(op: u32, body: &[u8]) -> std::io::Result<()> 
     Ok(())
 }
 
-#[cfg(windows)]
-fn read_ipc_response(pipe: &mut std::fs::File) -> std::io::Result<()> {
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) fn discord_unix_socket_candidates(env_dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for dir in env_dirs {
+        for idx in 0..10 {
+            let sock = format!("discord-ipc-{idx}");
+            out.push(dir.join(&sock));
+            out.push(dir.join("snap.discord").join(&sock));
+            out.push(dir.join("app/com.discordapp.Discord").join(&sock));
+        }
+    }
+    out
+}
+
+#[cfg(any(windows, unix))]
+fn read_ipc_response<R: Read>(pipe: &mut R) -> std::io::Result<()> {
     let mut header = [0u8; 8];
     pipe.read_exact(&mut header)?;
     let op = u32::from_le_bytes([header[0], header[1], header[2], header[3]]);
@@ -235,9 +252,51 @@ fn open_and_handshake_discord_pipe(client_id: &str) -> Option<std::fs::File> {
     None
 }
 
+#[cfg(unix)]
+fn open_and_handshake_discord_pipe(client_id: &str) -> Option<std::os::unix::net::UnixStream> {
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let handshake = serde_json::json!({
+        "v": 1,
+        "client_id": client_id
+    });
+    let frame = encode_ipc_frame(DISCORD_OP_HANDSHAKE, &handshake).ok()?;
+    let mut dirs = Vec::new();
+    for key in ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"] {
+        if let Ok(v) = std::env::var(key) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                let p = PathBuf::from(trimmed);
+                if !dirs.contains(&p) {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    let tmp = PathBuf::from("/tmp");
+    if !dirs.contains(&tmp) {
+        dirs.push(tmp);
+    }
+
+    for sock_path in discord_unix_socket_candidates(&dirs) {
+        let Ok(mut stream) = UnixStream::connect(&sock_path) else {
+            continue;
+        };
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(800)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(800)));
+        if stream.write_all(&frame).is_ok() && stream.flush().is_ok() {
+            if read_ipc_response(&mut stream).is_ok() {
+                return Some(stream);
+            }
+        }
+    }
+    None
+}
+
 impl DiscordRpcManager {
     fn send_frame_locked(&self, inner: &mut DiscordRpcInner, payload: &serde_json::Value) {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             let Ok(frame) = encode_ipc_frame(DISCORD_OP_FRAME, payload) else {
                 return;
@@ -263,14 +322,14 @@ impl DiscordRpcManager {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = (inner, payload);
         }
     }
 
     fn close_pipe_locked(inner: &mut DiscordRpcInner) {
-        #[cfg(windows)]
+        #[cfg(any(windows, unix))]
         {
             if let Some(mut pipe) = inner.pipe.take() {
                 let close_payload = serde_json::json!({});
@@ -280,7 +339,7 @@ impl DiscordRpcManager {
                 }
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, unix)))]
         {
             let _ = inner;
         }
@@ -1217,5 +1276,18 @@ mod tests {
         assert!(resp.status_note.is_some());
 
         let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn enumerates_discord_unix_socket_candidates() {
+        let dirs = vec![std::path::PathBuf::from("/run/user/1000")];
+        let cands = discord_unix_socket_candidates(&dirs);
+        assert!(cands.iter().any(|p| p == std::path::Path::new("/run/user/1000/discord-ipc-0")));
+        assert!(cands
+            .iter()
+            .any(|p| p == std::path::Path::new("/run/user/1000/snap.discord/discord-ipc-0")));
+        assert!(cands
+            .iter()
+            .any(|p| p == std::path::Path::new("/run/user/1000/app/com.discordapp.Discord/discord-ipc-0")));
     }
 }

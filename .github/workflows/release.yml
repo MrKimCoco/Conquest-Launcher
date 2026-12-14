@@ -1,0 +1,161 @@
+name: Release Conquest Launcher (Windows, macOS, Linux)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish_web:
+        description: "Publish built binaries to conquestmc.top"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --quiet
+      - name: Build Windows Tauri release
+        run: npx tauri build
+      - name: Prepare versioned Windows artifacts
+        shell: pwsh
+        run: |
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
+          $exe = Get-ChildItem src-tauri\target\release\*.exe | Where-Object { $_.Name -match 'Conquest.*Launcher\.exe$' } | Select-Object -First 1
+          $setup = Get-ChildItem src-tauri\target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
+          if (-not $exe) { throw "Main Windows exe not found" }
+          Copy-Item -Force $exe.FullName "dist-artifacts/ConquestLauncher-$ver.exe"
+          if ($setup) { Copy-Item -Force $setup.FullName "dist-artifacts/ConquestLauncher-$ver-setup.exe" }
+          Get-ChildItem dist-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-windows
+          path: dist-artifacts/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --quiet
+      - name: Build macOS Universal DMG (Apple Silicon + Intel)
+        run: npx tauri build --target universal-apple-darwin --bundles dmg
+      - name: Prepare versioned macOS artifact
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          mkdir -p dist-artifacts
+          DMG=$(find src-tauri/target/universal-apple-darwin/release/bundle/dmg -maxdepth 1 -name '*.dmg' | head -n 1)
+          test -n "$DMG"
+          cp "$DMG" "dist-artifacts/ConquestLauncher-${VER}-macos-universal.dmg"
+          ls -lh dist-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-macos
+          path: dist-artifacts/*
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - name: Install Linux Tauri WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev libgtk-3-dev libayatana-appindicator3-dev
+      - run: npm ci
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: cargo test --quiet
+      - name: Build Linux AppImage and DEB
+        run: npx tauri build --bundles appimage,deb
+      - name: Prepare versioned Linux artifacts
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          mkdir -p dist-artifacts
+          APPIMG=$(find src-tauri/target/release/bundle/appimage -maxdepth 1 -name '*.AppImage' | head -n 1)
+          DEB=$(find src-tauri/target/release/bundle/deb -maxdepth 1 -name '*.deb' | head -n 1)
+          test -n "$APPIMG"
+          test -n "$DEB"
+          cp "$APPIMG" "dist-artifacts/ConquestLauncher-${VER}-linux-x64.AppImage"
+          cp "$DEB" "dist-artifacts/ConquestLauncher-${VER}-linux-x64.deb"
+          ls -lh dist-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-linux
+          path: dist-artifacts/*
+
+  publish:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        run: |
+          cd release-dist
+          sha256sum ConquestLauncher-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          TAG="v${VER}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-dist/* --clobber
+          else
+            gh release create "$TAG" release-dist/* \
+              --title "Conquest Launcher ${TAG}" \
+              --notes "Cross-platform release for Windows, macOS Universal (Apple Silicon & Intel), and Linux (AppImage & DEB). See SHA256SUMS.txt for checksums."
+          fi
+      - name: Publish multi-OS binaries to conquestmc.top
+        if: ${{ github.event_name == 'push' || inputs.publish_web }}
+        env:
+          CONQUEST_ADMIN_TOKEN: ${{ secrets.CONQUEST_ADMIN_TOKEN }}
+        run: |
+          VER=$(node -p "require('./package.json').version")
+          node scripts/publish-release.mjs --version "$VER" --dir release-dist

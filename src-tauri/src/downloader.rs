@@ -70,7 +70,7 @@ pub struct DownloadTask {
 
 pub fn build_http_client() -> AppResult<reqwest::Client> {
     let client = reqwest::Client::builder()
-        .user_agent("ConquestLauncher/3.1.6 (https://www.conquestmc.top)")
+        .user_agent("ConquestLauncher/3.2.0 (https://www.conquestmc.top)")
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(64)
         .http2_adaptive_window(true)

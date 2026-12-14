@@ -92,6 +92,15 @@ pub struct BootstrapState {
     pub instances: Vec<Instance>,
     pub runtimes: Vec<JavaRuntime>,
     pub statuses: HashMap<String, String>,
+    pub spotify_embedded_supported: bool,
+    pub auto_update_in_place_supported: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInstallResult {
+    pub path: String,
+    pub should_exit: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -158,6 +167,13 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> AppResult<BootstrapS
         instances: state.storage.list_instances()?,
         runtimes: state.storage.list_java_runtimes()?,
         statuses: state.procs.all_statuses(),
+        spotify_embedded_supported: cfg!(windows),
+        auto_update_in_place_supported: cfg!(windows)
+            || (cfg!(target_os = "linux")
+                && std::env::var("APPIMAGE")
+                    .ok()
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)),
     })
 }
 
@@ -604,9 +620,15 @@ async fn scan_java_runtimes(state: State<'_, AppState>) -> AppResult<Vec<JavaRun
 #[tauri::command]
 async fn pick_java_executable(app: AppHandle) -> AppResult<Option<String>> {
     let res = tokio::task::spawn_blocking(move || {
-        app.dialog()
+        #[cfg(windows)]
+        let picker = app
+            .dialog()
             .file()
-            .add_filter("Java Executable (javaw.exe, java.exe)", &["exe"])
+            .add_filter("Java Executable (javaw.exe, java.exe)", &["exe"]);
+        #[cfg(not(windows))]
+        let picker = app.dialog().file();
+
+        picker
             .blocking_pick_file()
             .and_then(|fp| fp.into_path().ok())
             .map(|p| p.to_string_lossy().to_string())
@@ -1914,7 +1936,7 @@ async fn download_and_install_update(
     download_url: String,
     filename: Option<String>,
     sha256: Option<String>,
-) -> AppResult<String> {
+) -> AppResult<UpdateInstallResult> {
     let task_id = new_random_id("upd");
     let cancel = state.tasks.register(&task_id);
     let app_cb = app.clone();
@@ -1935,7 +1957,8 @@ async fn download_and_install_update(
     state.tasks.finish(&task_id);
     let outcome = res?;
     let path_str = outcome.path.to_string_lossy().to_string();
-    if outcome.should_exit {
+    let should_exit = outcome.should_exit;
+    if should_exit {
         state.discord_rpc.clear();
         if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
             let _ = bw.close();
@@ -1955,7 +1978,10 @@ async fn download_and_install_update(
             std::process::exit(0);
         });
     }
-    Ok(path_str)
+    Ok(UpdateInstallResult {
+        path: path_str,
+        should_exit,
+    })
 }
 
 #[tauri::command]
@@ -2698,7 +2724,45 @@ fn find_installed_browser_paths() -> (Option<String>, Option<String>, Option<Str
         ]);
         (brave, chrome, edge)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let pick = |candidates: &[&str]| -> Option<String> {
+            candidates
+                .iter()
+                .find(|p| Path::new(p).is_file())
+                .map(|s| (*s).to_string())
+        };
+        let brave = pick(&[
+            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        ]);
+        let chrome = pick(&[
+            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        ]);
+        let edge = pick(&[
+            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        ]);
+        (brave, chrome, edge)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let find_bin = |names: &[&str]| -> Option<String> {
+            let path_var = std::env::var_os("PATH")?;
+            for name in names {
+                for dir in std::env::split_paths(&path_var) {
+                    let candidate = dir.join(name);
+                    if candidate.is_file() {
+                        return Some(candidate.to_string_lossy().to_string());
+                    }
+                }
+            }
+            None
+        };
+        let brave = find_bin(&["brave-browser", "brave-browser-stable", "brave"]);
+        let chrome = find_bin(&["google-chrome-stable", "google-chrome", "chromium", "chromium-browser"]);
+        let edge = find_bin(&["microsoft-edge-stable", "microsoft-edge"]);
+        (brave, chrome, edge)
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         (None, None, None)
     }
@@ -2718,6 +2782,27 @@ fn detect_installed_browsers(state: State<'_, AppState>) -> InstalledBrowserInfo
         edge_path,
         preferred,
     }
+}
+
+#[tauri::command]
+async fn open_spotify_external(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
+    if !state.storage.get_settings()?.spotify_enabled {
+        return Err(LauncherError::Validation(
+            "Spotify Music is disabled in Settings".into(),
+        ));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if Path::new("/Applications/Spotify.app").exists()
+            && std::process::Command::new("open")
+                .args(["-a", "Spotify"])
+                .spawn()
+                .is_ok()
+        {
+            return Ok("app".to_string());
+        }
+    }
+    open_in_external_browser(app, state, SPOTIFY_HOME_URL.to_string(), None).await
 }
 
 #[tauri::command]
@@ -3513,6 +3598,7 @@ pub fn run() {
             browser_reload,
             browser_get_url,
             open_spotify_player,
+            open_spotify_external,
             hide_spotify_player,
             resize_spotify_player,
             close_spotify_player,
