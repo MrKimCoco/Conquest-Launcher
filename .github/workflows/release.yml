@@ -4,12 +4,7 @@ on:
   push:
     tags:
       - "v*"
-  workflow_dispatch:
-    inputs:
-      publish_web:
-        description: "Publish built binaries to conquestmc.top"
-        type: boolean
-        default: true
+  workflow_dispatch: {}
 
 permissions:
   contents: write
@@ -154,10 +149,3 @@ jobs:
               --title "Conquest Launcher ${TAG}" \
               --notes "Cross-platform release for Windows, macOS Universal (Apple Silicon & Intel), and Linux (AppImage & DEB). See SHA256SUMS.txt for checksums."
           fi
-      - name: Publish multi-OS binaries to conquestmc.top
-        if: ${{ github.event_name == 'push' || inputs.publish_web }}
-        env:
-          CONQUEST_ADMIN_TOKEN: ${{ secrets.CONQUEST_ADMIN_TOKEN }}
-        run: |
-          VER=$(node -p "require('./package.json').version")
-          node scripts/publish-release.mjs --version "$VER" --dir release-dist
