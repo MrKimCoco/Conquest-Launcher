@@ -369,12 +369,13 @@ mod tests {
 
     #[test]
     fn detects_updates_dir_and_launcher_process_names_safely() {
-        assert!(is_updates_dir_exe(Path::new(
-            r"C:\Users\Test\AppData\Roaming\ConquestLauncher\meta\updates\conquest-launcher.exe"
-        )));
-        assert!(!is_updates_dir_exe(Path::new(
-            r"C:\Users\Test\AppData\Local\Conquest Launcher\conquest-launcher.exe"
-        )));
+        let updates_exe = Path::new("ConquestLauncher")
+            .join("meta")
+            .join("updates")
+            .join("conquest-launcher.exe");
+        let installed_exe = Path::new("Conquest Launcher").join("conquest-launcher.exe");
+        assert!(is_updates_dir_exe(&updates_exe));
+        assert!(!is_updates_dir_exe(&installed_exe));
 
         assert!(is_launcher_process_name("conquest-launcher.exe"));
         assert!(is_launcher_process_name("Conquest-Launcher-Update.EXE"));

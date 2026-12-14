@@ -2215,13 +2215,8 @@ mod tests {
             .iter()
             .any(|p| p.ends_with(".var/app/com.mojang.Minecraft/.minecraft")));
 
-        let win = official_minecraft_candidates_for_os(
-            "windows",
-            None,
-            Some(Path::new(r"C:\Users\alex\AppData\Roaming")),
-        );
-        assert!(win
-            .iter()
-            .any(|p| p == Path::new(r"C:\Users\alex\AppData\Roaming\.minecraft")));
+        let win_appdata = Path::new(r"C:\Users\alex\AppData\Roaming");
+        let win = official_minecraft_candidates_for_os("windows", None, Some(win_appdata));
+        assert!(win.iter().any(|p| p == &win_appdata.join(".minecraft")));
     }
 }

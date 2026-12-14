@@ -318,11 +318,8 @@ pub async fn download_and_launch_update(
         });
     }
 
-    #[cfg_attr(windows, allow(unused_mut))]
-    let mut should_exit = true;
-
     #[cfg(windows)]
-    {
+    let should_exit = {
         if is_setup {
             // Silent NSIS fallback: no interactive wizard window.
             std::process::Command::new(&dest)
@@ -352,10 +349,11 @@ pub async fn download_and_launch_update(
                 LauncherError::Other(format!("Failed to launch updated launcher: {e}"))
             })?;
         }
-    }
+        true
+    };
 
     #[cfg(target_os = "linux")]
-    {
+    let should_exit = {
         let _ = is_setup;
         let is_appimage_download = raw_fname.to_ascii_lowercase().ends_with(".appimage");
         if is_appimage_download {
@@ -376,13 +374,13 @@ pub async fn download_and_launch_update(
                         .map_err(|e| {
                             LauncherError::Other(format!("Failed to apply AppImage update: {e}"))
                         })?;
-                    should_exit = true;
+                    true
                 } else {
-                    should_exit = false;
+                    false
                 }
             } else {
                 let _ = std::process::Command::new("xdg-open").arg(&updates_dir).spawn();
-                should_exit = false;
+                false
             }
         } else {
             // .deb or distro package: hand off cleanly to system package installer
@@ -390,19 +388,19 @@ pub async fn download_and_launch_update(
                 .arg(&dest)
                 .spawn()
                 .map_err(|e| LauncherError::Other(format!("Failed to open update package: {e}")))?;
-            should_exit = false;
+            false
         }
-    }
+    };
 
     #[cfg(target_os = "macos")]
-    {
+    let should_exit = {
         let _ = is_setup;
         std::process::Command::new("open")
             .arg(&dest)
             .spawn()
             .map_err(|e| LauncherError::Other(format!("Failed to open macOS disk image: {e}")))?;
-        should_exit = false;
-    }
+        false
+    };
 
     Ok(UpdateLaunchOutcome {
         path: dest,
