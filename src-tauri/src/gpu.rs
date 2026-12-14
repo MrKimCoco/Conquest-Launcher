@@ -8,6 +8,7 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+#[cfg(windows)]
 use serde::Deserialize;
 
 use crate::error::AppResult;
@@ -16,6 +17,7 @@ use crate::models::{AppSettings, GpuAdapterInfo};
 #[cfg(windows)]
 static APPLIED_GPU_PREFS: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
 
+#[cfg(windows)]
 #[derive(Debug, Deserialize)]
 struct WmiGpuRow {
     #[serde(rename = "Name")]
@@ -97,18 +99,41 @@ pub fn resolve_effective_gpu_mode(
     }
 }
 
-pub fn apply_gpu_env_vars(cmd: &mut tokio::process::Command, mode: &str) {
-    if matches!(
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn linux_gpu_env_vars(mode: &str, has_nvidia: bool) -> Vec<(&'static str, &'static str)> {
+    if !matches!(
         mode.trim().to_ascii_lowercase().as_str(),
         "high_performance" | "dedicated"
     ) {
-        cmd.env("__NV_PRIME_RENDER_OFFLOAD", "1");
-        cmd.env("__GLX_VENDOR_LIBRARY_NAME", "nvidia");
-        cmd.env("DRI_PRIME", "1");
-    } else {
-        cmd.env_remove("__NV_PRIME_RENDER_OFFLOAD");
-        cmd.env_remove("__GLX_VENDOR_LIBRARY_NAME");
-        cmd.env_remove("DRI_PRIME");
+        return Vec::new();
+    }
+    let mut vars = vec![("DRI_PRIME", "1")];
+    if has_nvidia {
+        vars.push(("__NV_PRIME_RENDER_OFFLOAD", "1"));
+        vars.push(("__GLX_VENDOR_LIBRARY_NAME", "nvidia"));
+    }
+    vars
+}
+
+pub fn apply_gpu_env_vars(cmd: &mut tokio::process::Command, mode: &str) {
+    #[cfg(target_os = "linux")]
+    {
+        let has_nvidia = Path::new("/proc/driver/nvidia/version").exists()
+            || detect_gpus().iter().any(|g| g.vendor == "NVIDIA");
+        let vars = linux_gpu_env_vars(mode, has_nvidia);
+        if vars.is_empty() {
+            cmd.env_remove("__NV_PRIME_RENDER_OFFLOAD");
+            cmd.env_remove("__GLX_VENDOR_LIBRARY_NAME");
+            cmd.env_remove("DRI_PRIME");
+        } else {
+            for (k, v) in vars {
+                cmd.env(k, v);
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (cmd, mode);
     }
 }
 
@@ -149,6 +174,107 @@ pub fn detect_gpus() -> Vec<GpuAdapterInfo> {
                             vram_mb,
                             kind,
                         });
+                    }
+                    if !list.is_empty() {
+                        return list;
+                    }
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = Command::new("lspci").args(["-mm"]).output() {
+            if out.status.success() {
+                let mut list = Vec::new();
+                for line in String::from_utf8_lossy(&out.stdout).lines() {
+                    let lower = line.to_ascii_lowercase();
+                    if !(lower.contains("vga compatible")
+                        || lower.contains("3d controller")
+                        || lower.contains("display controller"))
+                    {
+                        continue;
+                    }
+                    let cols: Vec<&str> = line.split('"').collect();
+                    let vendor_raw = cols.get(3).copied().unwrap_or("").trim();
+                    let device_raw = cols.get(5).copied().unwrap_or("").trim();
+                    let name = if device_raw.is_empty() {
+                        line.trim().to_string()
+                    } else {
+                        format!("{vendor_raw} {device_raw}").trim().to_string()
+                    };
+                    let (vendor, kind) = classify_gpu(&name, vendor_raw);
+                    list.push(GpuAdapterInfo {
+                        name,
+                        vendor,
+                        vram_mb: 0,
+                        kind,
+                    });
+                }
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
+            let mut list = Vec::new();
+            for entry in entries.flatten() {
+                let fname = entry.file_name().to_string_lossy().to_string();
+                if !fname.starts_with("card") || fname.contains('-') {
+                    continue;
+                }
+                let vhex = std::fs::read_to_string(entry.path().join("device/vendor"))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_lowercase();
+                let (name, compat) = match vhex.as_str() {
+                    "0x10de" => ("NVIDIA GPU".to_string(), "NVIDIA"),
+                    "0x1002" => ("AMD Radeon GPU".to_string(), "AMD"),
+                    "0x8086" => ("Intel Graphics".to_string(), "Intel"),
+                    _ => continue,
+                };
+                let (vendor, kind) = classify_gpu(&name, compat);
+                list.push(GpuAdapterInfo {
+                    name,
+                    vendor,
+                    vram_mb: 0,
+                    kind,
+                });
+            }
+            if !list.is_empty() {
+                return list;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = Command::new("system_profiler")
+            .args(["SPDisplaysDataType", "-json"])
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) {
+                    let mut list = Vec::new();
+                    if let Some(arr) = val.get("SPDisplaysDataType").and_then(|v| v.as_array()) {
+                        for item in arr {
+                            let name = item
+                                .get("sppci_model")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("Apple GPU")
+                                .trim()
+                                .to_string();
+                            let (mut vendor, mut kind) = classify_gpu(&name, &name);
+                            if name.to_ascii_lowercase().contains("apple") {
+                                vendor = "Apple".to_string();
+                                kind = "integrated".to_string();
+                            }
+                            list.push(GpuAdapterInfo {
+                                name,
+                                vendor,
+                                vram_mb: 0,
+                                kind,
+                            });
+                        }
                     }
                     if !list.is_empty() {
                         return list;
@@ -221,6 +347,37 @@ pub fn apply_windows_gpu_preference(java_exe: &Path, mode: &str) -> AppResult<()
     Ok(())
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn format_macos_launch_agent_plist(exec_path: &str) -> String {
+    let escaped = exec_path
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;");
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>top.conquestmc.launcher</string>\n  <key>ProgramArguments</key><array><string>{escaped}</string></array>\n  <key>RunAtLoad</key><true/>\n</dict>\n</plist>\n"
+    )
+}
+
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn format_linux_autostart_desktop(exec_path: &str) -> String {
+    let mut escaped = String::with_capacity(exec_path.len() + 8);
+    for ch in exec_path.chars() {
+        match ch {
+            '\\' | '"' | '$' | '`' => {
+                escaped.push('\\');
+                escaped.push(ch);
+            }
+            '%' => escaped.push_str("%%"),
+            _ => escaped.push(ch),
+        }
+    }
+    format!(
+        "[Desktop Entry]\nType=Application\nName=Conquest Launcher\nExec=\"{escaped}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n"
+    )
+}
+
 pub fn set_windows_startup(enabled: bool) -> AppResult<()> {
     #[cfg(windows)]
     {
@@ -240,9 +397,43 @@ pub fn set_windows_startup(enabled: bool) -> AppResult<()> {
             let _ = cmd.output();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     {
-        let _ = enabled;
+        if let Some(cfg_dir) = dirs::config_dir() {
+            let autostart_dir = cfg_dir.join("autostart");
+            let desktop_file = autostart_dir.join("conquest-launcher.desktop");
+            if enabled {
+                let exec_path = std::env::var("APPIMAGE")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| std::env::current_exe().ok());
+                if let Some(exe) = exec_path {
+                    std::fs::create_dir_all(&autostart_dir)?;
+                    let content = format_linux_autostart_desktop(&exe.to_string_lossy());
+                    std::fs::write(&desktop_file, content)?;
+                }
+            } else if desktop_file.exists() {
+                std::fs::remove_file(&desktop_file)?;
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            let agents_dir = home.join("Library/LaunchAgents");
+            let plist_path = agents_dir.join("top.conquestmc.launcher.plist");
+            if enabled {
+                if let Ok(exe) = std::env::current_exe() {
+                    std::fs::create_dir_all(&agents_dir)?;
+                    let plist = format_macos_launch_agent_plist(&exe.to_string_lossy());
+                    std::fs::write(&plist_path, plist)?;
+                }
+            } else if plist_path.exists() {
+                std::fs::remove_file(&plist_path)?;
+            }
+        }
     }
     Ok(())
 }
@@ -281,5 +472,29 @@ mod tests {
             resolve_effective_gpu_mode(Some("dedicated"), &settings_off),
             "high_performance"
         );
+    }
+
+    #[test]
+    fn computes_linux_gpu_offload_env_vars() {
+        let nv = linux_gpu_env_vars("dedicated", true);
+        assert!(nv.contains(&("DRI_PRIME", "1")));
+        assert!(nv.contains(&("__NV_PRIME_RENDER_OFFLOAD", "1")));
+        assert!(nv.contains(&("__GLX_VENDOR_LIBRARY_NAME", "nvidia")));
+
+        let amd = linux_gpu_env_vars("high_performance", false);
+        assert_eq!(amd, vec![("DRI_PRIME", "1")]);
+
+        assert!(linux_gpu_env_vars("integrated", true).is_empty());
+        assert!(linux_gpu_env_vars("auto", true).is_empty());
+    }
+
+    #[test]
+    fn escapes_macos_plist_xml_and_linux_desktop_exec() {
+        let plist = format_macos_launch_agent_plist(r"/Users/A&B/<Test>/Conquest Launcher");
+        assert!(plist.contains("/Users/A&amp;B/&lt;Test&gt;/Conquest Launcher"));
+        assert!(!plist.contains("A&B"));
+
+        let desktop = format_linux_autostart_desktop(r#"/home/a"b/$c/100%/Conquest.AppImage"#);
+        assert!(desktop.contains(r#"Exec="/home/a\"b/\$c/100%%/Conquest.AppImage""#));
     }
 }

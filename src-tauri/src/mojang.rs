@@ -221,7 +221,8 @@ pub fn rules_match_current_os(rules: &[RuleEntry], enabled_features: &[&str]) ->
             }
             if let Some(arch) = &os.arch {
                 if !arch.eq_ignore_ascii_case(arch_name)
-                    && !(arch == "x86_64" && arch_name == "x64")
+                    && !(arch.eq_ignore_ascii_case("x86_64") && arch_name == "x64")
+                    && !(arch.eq_ignore_ascii_case("aarch64") && arch_name == "arm64")
                 {
                     cond = false;
                 }

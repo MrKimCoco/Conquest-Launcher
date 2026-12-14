@@ -52,14 +52,25 @@ fn is_updates_dir_exe(path: &Path) -> bool {
 
 fn is_launcher_process_name(name: &str) -> bool {
     let lower = name.trim().to_ascii_lowercase();
-    lower == "conquest-launcher.exe"
-        || lower == "conquest-launcher"
-        || lower == "conquest-launcher-update.exe"
-        || lower == "conquest-launcher-update"
-        || lower == "conquest launcher.exe"
-        || lower == "conquest launcher"
-        || (lower.starts_with("conquestlauncher")
-            && (lower.ends_with(".exe") || !lower.contains('.')))
+    let base = lower
+        .strip_suffix(".exe")
+        .or_else(|| lower.strip_suffix(".appimage"))
+        .unwrap_or(&lower);
+    base == "conquest-launcher"
+        || base == "conquest-launcher-update"
+        || base == "conquest launcher"
+        || base == "conquest launch"
+        || base.starts_with("conquestlauncher")
+        || base.starts_with("conquest-launcher-")
+}
+
+fn resolve_self_bundle_path(os: &str, appimage_env: Option<&str>, current_exe: &Path) -> PathBuf {
+    if os == "linux" {
+        if let Some(appimg) = appimage_env.map(str::trim).filter(|s| !s.is_empty()) {
+            return PathBuf::from(appimg);
+        }
+    }
+    current_exe.to_path_buf()
 }
 
 fn paths_match(a: &Path, b: &Path) -> bool {
@@ -149,6 +160,43 @@ fn terminate_other_launcher_processes(parent_pid: Option<u32>, target_exe: Optio
     killed
 }
 
+fn mark_replaced_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(perms.mode() | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+fn copy_replacing_target(source: &Path, target: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        if let Some(parent) = target.parent() {
+            let staged = parent.join(format!(".conquest-update-{}.tmp", std::process::id()));
+            if std::fs::copy(source, &staged).is_ok() {
+                mark_replaced_executable(&staged);
+                if std::fs::rename(&staged, target).is_ok() {
+                    return true;
+                }
+                let _ = std::fs::remove_file(&staged);
+            }
+        }
+    }
+    if std::fs::copy(source, target).is_ok() {
+        mark_replaced_executable(target);
+        return true;
+    }
+    false
+}
+
 fn apply_binary_replacement(source: &Path, target: &Path, parent_pid: Option<u32>) -> bool {
     if paths_match(source, target) {
         return false;
@@ -157,7 +205,7 @@ fn apply_binary_replacement(source: &Path, target: &Path, parent_pid: Option<u32
     // Phase 1: Give the previous launcher ~1.2s to finish shutting down gracefully on its own.
     for _ in 0..10 {
         std::thread::sleep(Duration::from_millis(120));
-        if std::fs::copy(source, target).is_ok() {
+        if copy_replacing_target(source, target) {
             return true;
         }
     }
@@ -167,7 +215,7 @@ fn apply_binary_replacement(source: &Path, target: &Path, parent_pid: Option<u32
 
     for _ in 0..45 {
         std::thread::sleep(Duration::from_millis(120));
-        if std::fs::copy(source, target).is_ok() {
+        if copy_replacing_target(source, target) {
             return true;
         }
     }
@@ -182,11 +230,21 @@ fn launch_replaced_target(target: &Path, temp_self: &Path) -> bool {
         .is_ok()
 }
 
+fn current_self_bundle_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let appimage = std::env::var("APPIMAGE").ok();
+    Some(resolve_self_bundle_path(
+        std::env::consts::OS,
+        appimage.as_deref(),
+        &exe,
+    ))
+}
+
 fn try_handle_self_update_args() -> bool {
     let args: Vec<String> = std::env::args().collect();
     match parse_self_update_args(&args) {
         SelfUpdateAction::ApplyUpdate { target, parent_pid } => {
-            if let Ok(self_exe) = std::env::current_exe() {
+            if let Some(self_exe) = current_self_bundle_path() {
                 // If an update was triggered from a binary inside `updates/`, prefer updating the installed copy too.
                 let installed_target = if is_updates_dir_exe(&target) {
                     default_installed_exe().filter(|p| !paths_match(p, &self_exe))
@@ -232,7 +290,7 @@ fn try_handle_self_update_args() -> bool {
         SelfUpdateAction::None => {
             // Compatibility bridge: older launcher versions (<= 3.1.3) spawned the downloaded exe
             // inside `updates/` without `--apply-update` and without exiting themselves.
-            if let Ok(self_exe) = std::env::current_exe() {
+            if let Some(self_exe) = current_self_bundle_path() {
                 if is_updates_dir_exe(&self_exe) {
                     let target = discover_other_launcher_exe()
                         .or_else(default_installed_exe)
@@ -322,7 +380,23 @@ mod tests {
         assert!(is_launcher_process_name("Conquest-Launcher-Update.EXE"));
         assert!(is_launcher_process_name("Conquest Launcher.exe"));
         assert!(is_launcher_process_name("ConquestLauncher-3.1.6.exe"));
+        assert!(is_launcher_process_name("Conquest Launcher"));
+        assert!(is_launcher_process_name("conquest-launcher-update.AppImage"));
+        assert!(is_launcher_process_name("Conquest Launch"));
         assert!(!is_launcher_process_name("javaw.exe"));
         assert!(!is_launcher_process_name("horizon-client.exe"));
+    }
+
+    #[test]
+    fn resolves_appimage_bundle_path_over_mounted_inner_elf() {
+        let inner = Path::new("/tmp/.mount_Conq123/usr/bin/Conquest Launcher");
+        let appimg = resolve_self_bundle_path("linux", Some("/home/u/ConquestLauncher.AppImage"), inner);
+        assert_eq!(appimg, PathBuf::from("/home/u/ConquestLauncher.AppImage"));
+
+        let empty_env = resolve_self_bundle_path("linux", Some("   "), inner);
+        assert_eq!(empty_env, inner.to_path_buf());
+
+        let win = resolve_self_bundle_path("windows", Some("/ignored"), Path::new(r"C:\App\Conquest Launcher.exe"));
+        assert_eq!(win, PathBuf::from(r"C:\App\Conquest Launcher.exe"));
     }
 }

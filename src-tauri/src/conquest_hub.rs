@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,9 +22,11 @@ struct WebBootstrapResp {
     latest_server_release: Option<WebReleaseMeta>,
     #[serde(rename = "latestLauncherRelease")]
     latest_launcher_release: Option<WebReleaseMeta>,
+    #[serde(rename = "latestLauncherReleases")]
+    latest_launcher_releases: Option<HashMap<String, WebReleaseMeta>>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct WebReleaseMeta {
     id: Option<String>,
     version: Option<String>,
@@ -54,6 +57,52 @@ pub fn parse_semver_tuple(raw: &str) -> (u64, u64, u64) {
 
 pub fn is_newer_version(current: &str, latest: &str) -> bool {
     parse_semver_tuple(latest) > parse_semver_tuple(current)
+}
+
+pub fn detect_launcher_platform(
+    os: &str,
+    appimage_env: Option<&str>,
+    exe_path: Option<&Path>,
+) -> &'static str {
+    match os {
+        "windows" => "windows-x64",
+        "macos" => "macos-universal",
+        "linux" => {
+            if appimage_env.map(str::trim).filter(|s| !s.is_empty()).is_some() {
+                return "linux-x64";
+            }
+            if let Some(exe) = exe_path {
+                let s = exe.to_string_lossy();
+                if s.starts_with("/usr/bin/") || s.starts_with("/usr/local/bin/") {
+                    return "linux-deb";
+                }
+            }
+            "linux-x64"
+        }
+        _ => "windows-x64",
+    }
+}
+
+pub fn current_launcher_platform() -> &'static str {
+    let appimage = std::env::var("APPIMAGE").ok();
+    let exe = std::env::current_exe().ok();
+    detect_launcher_platform(
+        std::env::consts::OS,
+        appimage.as_deref(),
+        exe.as_deref(),
+    )
+}
+
+fn select_release_for_platform(resp: &WebBootstrapResp, platform: &str) -> Option<WebReleaseMeta> {
+    if let Some(map) = &resp.latest_launcher_releases {
+        if let Some(rel) = map.get(platform) {
+            return Some(rel.clone());
+        }
+    }
+    if platform == "windows-x64" {
+        return resp.latest_launcher_release.clone();
+    }
+    None
 }
 
 pub async fn fetch_conquest_hub(client: &reqwest::Client) -> ConquestHubInfo {
@@ -139,7 +188,7 @@ pub async fn check_launcher_update(
         });
     }
     let parsed: WebBootstrapResp = resp.json().await?;
-    let Some(rel) = parsed.latest_launcher_release else {
+    let Some(rel) = select_release_for_platform(&parsed, current_launcher_platform()) else {
         return Ok(LauncherUpdateInfo {
             current_version: current,
             latest_version: None,
@@ -217,12 +266,20 @@ pub async fn download_and_launch_update(
     let raw_fname = filename
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\'))
-        .unwrap_or("conquest-launcher.exe");
+        .unwrap_or(if cfg!(windows) {
+            "ConquestLauncher.exe"
+        } else if cfg!(target_os = "macos") {
+            "ConquestLauncher-macos-universal.dmg"
+        } else {
+            "ConquestLauncher-linux-x64.AppImage"
+        });
     let is_setup = is_setup_installer_filename(raw_fname);
-    let fname = if is_setup {
-        raw_fname.to_string()
-    } else {
+    let fname = if cfg!(windows) && !is_setup {
         "conquest-launcher-update.exe".to_string()
+    } else if cfg!(target_os = "linux") && raw_fname.to_ascii_lowercase().ends_with(".appimage") {
+        "conquest-launcher-update.AppImage".to_string()
+    } else {
+        raw_fname.to_string()
     };
     let updates_dir = storage.meta_root().join("updates");
     std::fs::create_dir_all(&updates_dir)?;
@@ -261,6 +318,9 @@ pub async fn download_and_launch_update(
         });
     }
 
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut should_exit = true;
+
     #[cfg(windows)]
     {
         if is_setup {
@@ -294,9 +354,59 @@ pub async fn download_and_launch_update(
         }
     }
 
+    #[cfg(target_os = "linux")]
+    {
+        let _ = is_setup;
+        let is_appimage_download = raw_fname.to_ascii_lowercase().ends_with(".appimage");
+        if is_appimage_download {
+            crate::java::set_unix_executable(&dest);
+            let appimage_opt = std::env::var("APPIMAGE")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from);
+            if let Some(appimage_target) = appimage_opt {
+                if appimage_target != dest {
+                    std::process::Command::new(&dest)
+                        .arg("--apply-update")
+                        .arg(&appimage_target)
+                        .arg("--parent-pid")
+                        .arg(std::process::id().to_string())
+                        .spawn()
+                        .map_err(|e| {
+                            LauncherError::Other(format!("Failed to apply AppImage update: {e}"))
+                        })?;
+                    should_exit = true;
+                } else {
+                    should_exit = false;
+                }
+            } else {
+                let _ = std::process::Command::new("xdg-open").arg(&updates_dir).spawn();
+                should_exit = false;
+            }
+        } else {
+            // .deb or distro package: hand off cleanly to system package installer
+            std::process::Command::new("xdg-open")
+                .arg(&dest)
+                .spawn()
+                .map_err(|e| LauncherError::Other(format!("Failed to open update package: {e}")))?;
+            should_exit = false;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = is_setup;
+        std::process::Command::new("open")
+            .arg(&dest)
+            .spawn()
+            .map_err(|e| LauncherError::Other(format!("Failed to open macOS disk image: {e}")))?;
+        should_exit = false;
+    }
+
     Ok(UpdateLaunchOutcome {
         path: dest,
-        should_exit: true,
+        should_exit,
     })
 }
 
@@ -321,5 +431,55 @@ mod tests {
         assert!(is_setup_installer_filename("Conquest-Launcher-3.1.4-x64-setup.exe"));
         assert!(is_setup_installer_filename("ConquestLauncher-3.1.6-setup.exe"));
         assert!(is_setup_installer_filename("conquest-installer.exe"));
+    }
+
+    #[test]
+    fn selects_matching_platform_release_and_routes_linux_deb_vs_appimage() {
+        use std::path::Path;
+        assert_eq!(detect_launcher_platform("windows", None, None), "windows-x64");
+        assert_eq!(detect_launcher_platform("macos", None, None), "macos-universal");
+        assert_eq!(
+            detect_launcher_platform(
+                "linux",
+                Some("/home/u/ConquestLauncher.AppImage"),
+                Some(Path::new("/tmp/.mount/usr/bin/Conquest Launcher"))
+            ),
+            "linux-x64"
+        );
+        assert_eq!(
+            detect_launcher_platform("linux", None, Some(Path::new("/usr/bin/Conquest Launcher"))),
+            "linux-deb"
+        );
+        assert_eq!(
+            detect_launcher_platform("linux", None, Some(Path::new("/home/u/dev/conquest-launcher"))),
+            "linux-x64"
+        );
+
+        let raw = r#"{
+            "ok": true,
+            "latestLauncherRelease": { "version": "3.2.0", "filename": "ConquestLauncher-3.2.0.exe", "downloadUrl": "https://www.conquestmc.top/api/public/launcher/download" },
+            "latestLauncherReleases": {
+                "windows-x64": { "version": "3.2.0", "filename": "ConquestLauncher-3.2.0.exe", "downloadUrl": "https://www.conquestmc.top/api/public/launcher/download?platform=windows-x64" },
+                "macos-universal": { "version": "3.2.0", "filename": "ConquestLauncher-3.2.0-macos-universal.dmg", "downloadUrl": "https://www.conquestmc.top/api/public/launcher/download?platform=macos-universal" },
+                "linux-deb": { "version": "3.2.0", "filename": "ConquestLauncher-3.2.0-linux-x64.deb", "downloadUrl": "https://www.conquestmc.top/api/public/launcher/download?platform=linux-deb" }
+            }
+        }"#;
+        let parsed: WebBootstrapResp = serde_json::from_str(raw).unwrap();
+        let deb = select_release_for_platform(&parsed, "linux-deb").unwrap();
+        assert_eq!(deb.filename.as_deref(), Some("ConquestLauncher-3.2.0-linux-x64.deb"));
+        let mac = select_release_for_platform(&parsed, "macos-universal").unwrap();
+        assert_eq!(mac.filename.as_deref(), Some("ConquestLauncher-3.2.0-macos-universal.dmg"));
+        assert!(select_release_for_platform(&parsed, "linux-x64").is_none());
+
+        let legacy_raw = r#"{
+            "ok": true,
+            "latestLauncherRelease": { "version": "3.2.0", "filename": "ConquestLauncher-3.2.0.exe" }
+        }"#;
+        let legacy: WebBootstrapResp = serde_json::from_str(legacy_raw).unwrap();
+        assert_eq!(
+            select_release_for_platform(&legacy, "windows-x64").and_then(|r| r.filename),
+            Some("ConquestLauncher-3.2.0.exe".into())
+        );
+        assert!(select_release_for_platform(&legacy, "macos-universal").is_none());
     }
 }

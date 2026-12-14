@@ -1363,6 +1363,15 @@ async function openSpotifyDrawer() {
     showToast("Enable Spotify Music in Settings first", "err");
     return;
   }
+  if (state.spotifyEmbeddedSupported === false) {
+    try {
+      await invoke("open_spotify_external");
+      showToast("Opened Spotify in your browser", "ok");
+    } catch (err) {
+      showToast(err, "err");
+    }
+    return;
+  }
   el("downloads-popover")?.classList.add("hidden");
   el("account-popover")?.classList.add("hidden");
   if (state.browserMounted) unmountEmbeddedBrowser();
@@ -4909,8 +4918,10 @@ async function refreshStorageDrives() {
         const total = Math.max(1, Number(d.totalBytes || 0));
         const free = Number(d.freeBytes || 0);
         const usedPct = Math.min(100, Math.max(2, Math.round(((total - free) / total) * 100)));
-        const cleanRoot = String(d.path || "").replace(/[\\/]+$/, "");
-        const suggestedPath = `${cleanRoot}\\ConquestLauncher`;
+        const rawPath = String(d.path || "");
+        const sep = rawPath.includes("/") ? "/" : "\\";
+        const cleanRoot = rawPath.replace(/[\\/]+$/, "");
+        const suggestedPath = cleanRoot ? `${cleanRoot}${sep}ConquestLauncher` : "/ConquestLauncher";
         return `
           <button type="button" class="drive-card ${d.isCurrent ? "active is-current" : ""}" data-select-drive-root="${escapeHtml(suggestedPath)}" title="${escapeHtml(suggestedPath)}">
             <div class="drive-card-head">
@@ -5412,6 +5423,8 @@ async function reloadCoreState() {
   state.instances = boot.instances || [];
   state.runtimes = boot.runtimes || [];
   state.statuses = boot.statuses || {};
+  state.spotifyEmbeddedSupported = boot.spotifyEmbeddedSupported !== false;
+  state.autoUpdateInPlaceSupported = boot.autoUpdateInPlaceSupported !== false;
   syncBackgroundPauseState();
 
   applyAppearance(state.settings);
@@ -8203,11 +8216,13 @@ async function checkLauncherUpdates(silent = false) {
     renderLauncherUpdateStatus();
 
     const autoEnabled = state.settings?.launcherAutoCheckUpdates !== false;
+    const canAutoInPlace = state.autoUpdateInPlaceSupported !== false;
     const canDirectDownload = Boolean(info.downloadUrl && !info.downloadUrl.includes("#download"));
     if (
       info.updateAvailable &&
       info.latestVersion &&
       autoEnabled &&
+      canAutoInPlace &&
       canDirectDownload &&
       state.autoUpdatedVersion !== info.latestVersion
     ) {
@@ -8250,14 +8265,25 @@ async function installLauncherUpdate(isAuto = false) {
     cardProg.classList.remove("hidden");
     cardFill.style.width = "14%";
   }
+  let willRestart = false;
   try {
-    await invoke("download_and_install_update", {
+    const res = await invoke("download_and_install_update", {
       downloadUrl: info.downloadUrl,
       filename: info.filename || null,
       sha256: info.sha256 || null,
     });
-    if (cardBtn) cardBtn.textContent = "Restarting...";
-    showToast("Applying update and restarting Conquest Launcher", "ok");
+    willRestart = Boolean(res?.shouldExit);
+    if (willRestart) {
+      if (cardBtn) cardBtn.textContent = "Restarting...";
+      showToast("Applying update and restarting Conquest Launcher", "ok");
+    } else {
+      if (cardBtn) {
+        cardBtn.disabled = false;
+        cardBtn.textContent = "Update";
+      }
+      cardProg?.classList.add("hidden");
+      showToast("Update package downloaded and opened", "ok");
+    }
   } catch (err) {
     if (cardBtn) {
       cardBtn.disabled = false;
@@ -8268,6 +8294,10 @@ async function installLauncherUpdate(isAuto = false) {
   } finally {
     state.launcherUpdating = false;
     if (btn) btn.disabled = false;
+    if (!willRestart && cardBtn) {
+      cardBtn.disabled = false;
+      cardBtn.textContent = "Update";
+    }
   }
 }
 

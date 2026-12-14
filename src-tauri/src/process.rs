@@ -345,6 +345,13 @@ pub fn build_launch_args(
     )
 }
 
+pub(crate) fn apply_platform_jvm_flags(jvm_args: &mut Vec<String>, target_os: &str) {
+    if target_os == "macos" {
+        jvm_args.retain(|a| a != "-XstartOnFirstThread");
+        jvm_args.insert(0, "-XstartOnFirstThread".to_string());
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_launch_args_with_target(
     inst: &Instance,
@@ -551,6 +558,9 @@ pub fn build_launch_args_with_target(
     if use_fs && !game_args.iter().any(|a| a == "--fullscreen") {
         game_args.push("--fullscreen".into());
     }
+
+    // Apply & deduplicate platform JVM flags after both custom args and manifest rules expand.
+    apply_platform_jvm_flags(&mut jvm_args, std::env::consts::OS);
 
     (jvm_args, game_args)
 }
@@ -1640,5 +1650,39 @@ mod tests {
         assert_eq!(classify_log_level("Caused by: java.lang.NullPointerException"), "error");
         assert_eq!(classify_log_level("[12:00:00] [main/warn]: config notice"), "warn");
         assert_eq!(classify_log_level("[12:00:00] [Render thread/INFO]: Sound engine started"), "info");
+    }
+
+    #[test]
+    fn ensures_macos_first_thread_flag_without_duplicates() {
+        let mut mac_args = vec!["-Xmx4096M".to_string()];
+        apply_platform_jvm_flags(&mut mac_args, "macos");
+        assert_eq!(mac_args.first().map(String::as_str), Some("-XstartOnFirstThread"));
+
+        apply_platform_jvm_flags(&mut mac_args, "macos");
+        let count = mac_args.iter().filter(|a| a.as_str() == "-XstartOnFirstThread").count();
+        assert_eq!(count, 1);
+
+        let mut win_args = vec!["-Xmx4096M".to_string()];
+        apply_platform_jvm_flags(&mut win_args, "windows");
+        assert!(!win_args.iter().any(|a| a == "-XstartOnFirstThread"));
+
+        let mut lin_args = vec!["-Xmx4096M".to_string()];
+        apply_platform_jvm_flags(&mut lin_args, "linux");
+        assert!(!lin_args.iter().any(|a| a == "-XstartOnFirstThread"));
+    }
+
+    #[test]
+    fn deduplicates_macos_first_thread_after_manifest_expansion() {
+        let mut args = vec![
+            "-XstartOnFirstThread".to_string(),
+            "-Xmx4096M".to_string(),
+            "-XstartOnFirstThread".to_string(),
+        ];
+        apply_platform_jvm_flags(&mut args, "macos");
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == "-XstartOnFirstThread").count(),
+            1
+        );
+        assert_eq!(args.first().map(String::as_str), Some("-XstartOnFirstThread"));
     }
 }
