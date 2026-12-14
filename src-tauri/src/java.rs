@@ -339,6 +339,7 @@ pub fn extract_tar_gz_safe(
     archive_path: &Path,
     dest_dir: &Path,
     strip_top_level: bool,
+    cancel: Option<&Arc<AtomicBool>>,
 ) -> AppResult<()> {
     std::fs::create_dir_all(dest_dir)?;
     let file = std::fs::File::open(archive_path)?;
@@ -346,6 +347,9 @@ pub fn extract_tar_gz_safe(
     let mut archive = Archive::new(gz);
 
     for entry_res in archive.entries()? {
+        if is_cancelled(cancel) {
+            return Err(LauncherError::Cancelled);
+        }
         let mut entry = entry_res?;
         let raw_path = entry.path()?.into_owned();
         let norm_raw = raw_path.to_string_lossy().replace('\\', "/");
@@ -884,7 +888,11 @@ async fn download_and_extract_java_archive(
     std::fs::create_dir_all(&target_dir)?;
 
     if archive_filename.ends_with(".tar.gz") || archive_filename.ends_with(".tgz") {
-        extract_tar_gz_safe(&archive_dest, &target_dir, true)?;
+        if let Err(err) = extract_tar_gz_safe(&archive_dest, &target_dir, true, cancel.as_ref()) {
+            let _ = std::fs::remove_file(&archive_dest);
+            let _ = std::fs::remove_dir_all(&target_dir);
+            return Err(err);
+        }
     } else {
         let file = std::fs::File::open(&archive_dest)?;
         let mut archive = ZipArchive::new(file)?;
@@ -1034,8 +1042,13 @@ mod tests {
             builder.into_inner().unwrap().finish().unwrap();
         }
         let good_out = tmp.join("out_good");
-        extract_tar_gz_safe(&good_tgz, &good_out, true).unwrap();
+        extract_tar_gz_safe(&good_tgz, &good_out, true, None).unwrap();
         assert!(good_out.join("bin").join("java").is_file());
+
+        // Pre-cancelled token aborts extraction cleanly
+        let cancel = Arc::new(AtomicBool::new(true));
+        let cancel_res = extract_tar_gz_safe(&good_tgz, &tmp.join("out_cancel"), true, Some(&cancel));
+        assert!(matches!(cancel_res, Err(LauncherError::Cancelled)));
 
         // 2. Malicious tar-slip archive with ../escape.txt
         let bad_tgz = tmp.join("bad.tar.gz");
@@ -1056,7 +1069,7 @@ mod tests {
             builder.into_inner().unwrap().finish().unwrap();
         }
         let bad_out = tmp.join("out_bad");
-        let res = extract_tar_gz_safe(&bad_tgz, &bad_out, false);
+        let res = extract_tar_gz_safe(&bad_tgz, &bad_out, false, None);
         assert!(matches!(res, Err(LauncherError::Validation(_))));
         assert!(!tmp.join("escape.txt").exists());
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1083,7 +1096,7 @@ mod tests {
             builder.append_link(&mut hdr, "bin/evil", "../../etc/passwd").unwrap();
             builder.into_inner().unwrap().finish().unwrap();
         }
-        let res_sym = extract_tar_gz_safe(&sym_tgz, &tmp.join("out_sym"), false);
+        let res_sym = extract_tar_gz_safe(&sym_tgz, &tmp.join("out_sym"), false, None);
         assert!(matches!(res_sym, Err(LauncherError::Validation(_))));
 
         // B. Backslash traversal with strip_top_level=true: ..\escape.txt must fail, not extract escape.txt
@@ -1103,7 +1116,7 @@ mod tests {
             builder.into_inner().unwrap().finish().unwrap();
         }
         let bs_out = tmp.join("out_bs");
-        let res_bs = extract_tar_gz_safe(&bs_tgz, &bs_out, true);
+        let res_bs = extract_tar_gz_safe(&bs_tgz, &bs_out, true, None);
         assert!(matches!(res_bs, Err(LauncherError::Validation(_))));
         assert!(!bs_out.join("escape.txt").exists());
         assert!(!tmp.join("escape.txt").exists());

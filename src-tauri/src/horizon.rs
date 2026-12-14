@@ -1007,10 +1007,11 @@ pub async fn install_horizon_runtime(
     }
     let tmp_clone = tmp_archive.clone();
     let vdir_clone = version_dir.clone();
+    let cancel_clone = cancel.clone();
     let is_tgz = archive_ext == ".tar.gz";
     tokio::task::spawn_blocking(move || {
         if is_tgz {
-            crate::java::extract_tar_gz_safe(&tmp_clone, &vdir_clone, false)
+            crate::java::extract_tar_gz_safe(&tmp_clone, &vdir_clone, false, cancel_clone.as_ref())
         } else {
             extract_zip_archive(&tmp_clone, &vdir_clone)
         }
