@@ -193,6 +193,8 @@ def parse_pe_imports(data: bytes, path: str = "<memory>") -> PeAuditResult:
 
     (magic,) = struct.unpack_from("<H", data, opt_off)
     if magic == 0x20B:
+        if opt_size < 112:
+            raise ValueError(f"{path}: Truncated PE32+ optional header ({opt_size} < 112)")
         is_pe64 = True
         pe_format = "PE32+"
         (image_base,) = struct.unpack_from("<Q", data, opt_off + 24)
@@ -233,10 +235,15 @@ def parse_pe_imports(data: bytes, path: str = "<memory>") -> PeAuditResult:
 
     # 1. Standard Import Directory (DataDirectory[1])
     imports: Dict[str, List[str]] = {}
+    parse_violations: List[str] = []
     imp_rva, _imp_size = get_dd(1)
     if imp_rva:
         imp_off = _rva_to_offset(imp_rva, sections)
-        if imp_off is not None:
+        if imp_off is None:
+            parse_violations.append(
+                f"[IMPORT] Unmapped Import Directory RVA 0x{imp_rva:x} (cannot verify imports)"
+            )
+        else:
             pos = imp_off
             while pos + 20 <= len(data):
                 orig_ft, ts, fwd, name_rva, ft = struct.unpack_from("<IIIII", data, pos)
@@ -254,7 +261,11 @@ def parse_pe_imports(data: bytes, path: str = "<memory>") -> PeAuditResult:
     dimp_rva, _dimp_size = get_dd(13)
     if dimp_rva:
         dimp_off = _rva_to_offset(dimp_rva, sections)
-        if dimp_off is not None:
+        if dimp_off is None:
+            parse_violations.append(
+                f"[DELAY-IMPORT] Unmapped Delay-Load Import Directory RVA 0x{dimp_rva:x} (cannot verify delay imports)"
+            )
+        else:
             pos = dimp_off
             while pos + 32 <= len(data):
                 attrs, name_ptr, _hmod, _iat, int_ptr, _biat, _uiat, _ts = struct.unpack_from(
@@ -272,7 +283,7 @@ def parse_pe_imports(data: bytes, path: str = "<memory>") -> PeAuditResult:
                 )
                 delay_imports.setdefault(dll, []).extend(funcs)
 
-    violations = evaluate_win7_compatibility(
+    violations = parse_violations + evaluate_win7_compatibility(
         os_version=(major_os, minor_os),
         subsystem_version=(major_sub, minor_sub),
         imports=imports,

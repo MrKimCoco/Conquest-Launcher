@@ -287,6 +287,11 @@ pub fn detect_hardware() -> HardwareInfo {
     }
 }
 
+fn is_explicit_gc_flag(token: &str) -> bool {
+    let lower = token.trim().to_ascii_lowercase();
+    lower.starts_with("-xx:+use") && lower.ends_with("gc")
+}
+
 fn is_zgc_only_flag(token: &str) -> bool {
     let trimmed = token.trim();
     trimmed.eq_ignore_ascii_case("-XX:+UseZGC")
@@ -405,7 +410,7 @@ pub fn resolve_jvm_args_for_platform(
         args.push(trimmed.to_string());
     }
 
-    if stripped_custom_zgc && !args.iter().any(|a| a.eq_ignore_ascii_case("-XX:+UseG1GC")) {
+    if stripped_custom_zgc && !args.iter().any(|a| is_explicit_gc_flag(a)) {
         args.push("-XX:+UseG1GC".into());
     }
 
@@ -532,6 +537,19 @@ mod tests {
         assert!(custom_flags.contains(&"-DFoo=1".to_string()));
         assert!(!custom_flags.contains(&"-XX:+UseZGC".to_string()));
         assert!(!custom_flags.contains(&"-XX:+ZGenerational".to_string()));
+
+        // Do not append duplicate -XX:+UseG1GC if custom args already select another GC
+        let parallel_flags = resolve_jvm_args_for_platform(
+            "custom",
+            21,
+            4096,
+            8,
+            "-XX:+UseParallelGC -XX:+ZUncommit",
+            false,
+        );
+        assert!(parallel_flags.contains(&"-XX:+UseParallelGC".to_string()));
+        assert!(!parallel_flags.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(!parallel_flags.contains(&"-XX:+ZUncommit".to_string()));
     }
 
     #[test]

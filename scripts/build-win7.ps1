@@ -7,8 +7,9 @@
     - Leaves `src-tauri/Cargo.toml` and `src-tauri/Cargo.lock` completely untouched.
     - Downloads and SHA-256-verifies YY-Thunks v1.2.3 (`YY_Thunks_for_Win7.obj`, x64)
       to eliminate `ADVAPI32.dll!EventSetInformation` from `WebView2LoaderStatic.lib`.
-    - Stages minimal Win7 patches (`windows-core 0.62.x` `combase.dll` -> `ole32.dll`,
-      `windows-result 0.1.x` `windows_slim_errors` guard) in `src-tauri/target/win7-patches/`.
+    - Stages minimal Win7 patches (`windows-link` `combase.dll` -> `ole32.dll` across all
+      locked versions, `windows-result 0.1.x` `windows_slim_errors` guard, and
+      `static_vcruntime 3.x` static `libucrt.lib`) in `src-tauri/target/win7-patches/`.
     - Compiles with Rust nightly `-Z build-std=std,panic_abort --target x86_64-win7-windows-msvc`,
       `--cfg=windows_slim_errors`, and `-C target-feature=+crt-static`.
     - Verifies the resulting PE Import & Delay-Import tables with `scripts/verify_win7_pe.py`.
@@ -105,6 +106,7 @@ Write-Host "Using YY-Thunks object: $($YyObj.FullName)"
 Push-Location $TauriDir
 $LockPath = Join-Path $TauriDir "Cargo.lock"
 $LockBackup = Join-Path $PatchDir "Cargo.lock.orig"
+$lockBackedUp = $false
 try {
     & cargo fetch --locked --target x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) {
@@ -121,6 +123,7 @@ try {
 
     $CfgFile = Join-Path $PatchDir "cargo-win7.toml"
     Copy-Item -Force $LockPath $LockBackup
+    $lockBackedUp = $true
 
     # 5. Build Win7 release binary (leaving host build.rs/proc-macros untouched by target rustflags)
     Write-Host "Building Conquest Launcher $Version for x86_64-win7-windows-msvc..." -ForegroundColor Cyan
@@ -135,18 +138,26 @@ try {
         throw "Win7 cargo build failed with exit code $LASTEXITCODE"
     }
 } finally {
-    if (Test-Path $LockBackup) {
+    if ($lockBackedUp -and (Test-Path $LockBackup)) {
         Copy-Item -Force $LockBackup $LockPath
+        Remove-Item -Force $LockBackup -ErrorAction SilentlyContinue
     }
     Pop-Location
 }
 
-# 6. Copy versioned artifact
+# 6. Hard PE Import Verification Gate (before copying into OutDir)
 $BuiltExe = Join-Path $TauriDir "target\x86_64-win7-windows-msvc\release\conquest-launcher.exe"
 if (-not (Test-Path $BuiltExe)) {
     throw "Expected Win7 binary not found at $BuiltExe"
 }
 
+Write-Host "Running PE Import Verifier..." -ForegroundColor Cyan
+& $PythonCmd (Join-Path $RepoRoot "scripts\verify_win7_pe.py") $BuiltExe --verbose
+if ($LASTEXITCODE -ne 0) {
+    throw "PE Import Verifier FAILED for $BuiltExe!"
+}
+
+# 7. Copy verified versioned artifact
 $OutPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $RepoRoot $OutDir }
 New-Item -ItemType Directory -Force -Path $OutPath | Out-Null
 $DestExe = Join-Path $OutPath "ConquestLauncher-$Version-win7.exe"
@@ -154,13 +165,6 @@ Copy-Item -Force $BuiltExe $DestExe
 
 $SizeMb = [math]::Round((Get-Item $DestExe).Length / 1MB, 2)
 Write-Host "Emitted artifact: $DestExe ($SizeMb MiB)" -ForegroundColor Green
-
-# 7. Hard PE Import Verification Gate
-Write-Host "Running PE Import Verifier..." -ForegroundColor Cyan
-& $PythonCmd (Join-Path $RepoRoot "scripts\verify_win7_pe.py") $DestExe --verbose
-if ($LASTEXITCODE -ne 0) {
-    throw "PE Import Verifier FAILED for $DestExe!"
-}
 
 # 8. Optional brief smoke launch (verify executable starts cleanly without loader/init crash)
 if (-not $SkipSmokeTest) {
