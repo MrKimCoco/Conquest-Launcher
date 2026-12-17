@@ -44,6 +44,32 @@ jobs:
           name: artifacts-windows
           path: dist-artifacts/*
 
+  build-windows-win7:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          components: rust-src
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: win7-nightly
+      - name: Verify PE verifier self-test
+        run: python scripts/verify_win7_pe.py --self-test
+      - name: Build Windows 7 SP1 x64 Legacy binary and enforce PE import gate
+        shell: pwsh
+        run: |
+          ./scripts/build-win7.ps1 -OutDir dist-artifacts -NightlyToolchain nightly -SkipSmokeTest
+          Get-ChildItem dist-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-windows-win7
+          path: dist-artifacts/*
+
   build-macos:
     runs-on: macos-latest
     steps:
@@ -120,7 +146,7 @@ jobs:
           path: dist-artifacts/*
 
   publish:
-    needs: [build-windows, build-macos, build-linux]
+    needs: [build-windows, build-windows-win7, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -147,5 +173,5 @@ jobs:
           else
             gh release create "$TAG" release-dist/* \
               --title "Conquest Launcher ${TAG}" \
-              --notes "Cross-platform release for Windows, macOS Universal (Apple Silicon & Intel), and Linux (AppImage & DEB). See SHA256SUMS.txt for checksums."
+              --notes "Cross-platform release for Windows 10/11, Windows 7 SP1 Legacy (requires WebView2 Runtime v109), macOS Universal (Apple Silicon & Intel), and Linux (AppImage & DEB). See SHA256SUMS.txt for checksums."
           fi

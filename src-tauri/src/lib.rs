@@ -3345,6 +3345,9 @@ fn window_close(window: tauri::Window) -> AppResult<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if !crate::system::ensure_windows_webview2_ready() {
+        return;
+    }
     let base_dir = resolve_data_dir().expect("resolve app data dir");
     let hardware = detect_hardware();
     let storage = Arc::new(

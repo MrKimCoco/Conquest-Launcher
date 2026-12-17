@@ -45,3 +45,16 @@ npx tauri build
 ```
 
 Built artifacts are emitted to `src-tauri/target/release/conquest-launcher.exe` and `src-tauri/target/release/bundle/nsis/`.
+
+## Windows 7 SP1 x64 Legacy Support
+
+Windows 7 SP1 users should download the dedicated **`ConquestLauncher-<version>-win7.exe`** release binary (built with Rust `x86_64-win7-windows-msvc`, static CRT, `ole32.dll` COM bindings, and `YY-Thunks` for zero Windows 8+/10+/UCRT imports).
+
+- **WebView2 Runtime Requirement:** Windows 7 SP1 requires **Microsoft Edge WebView2 Runtime v109 (`109.0.1518.140`)** — the final WebView2 release supporting Windows 7. Microsoft's standard online WebView2 installer does not run on Windows 7. Either install the offline **WebView2 Evergreen Standalone Installer v109 (x64)** or extract the **WebView2 Fixed Version Runtime v109 (x64)** into a `WebView2` folder next to `ConquestLauncher-<version>-win7.exe` (or set `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`).
+- **Local Win7 Legacy Build & PE Import Verification:**
+
+```powershell
+rustup toolchain install nightly --component rust-src
+./scripts/build-win7.ps1
+python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.1-win7.exe --verbose
+```

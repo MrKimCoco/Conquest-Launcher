@@ -83,11 +83,28 @@ pub fn detect_launcher_platform(
     }
 }
 
+pub fn detect_launcher_platform_for_os(
+    os: &str,
+    win_build: Option<u32>,
+    is_win7_target: bool,
+    appimage_env: Option<&str>,
+    exe_path: Option<&Path>,
+) -> &'static str {
+    if os == "windows"
+        && (is_win7_target || crate::system::is_legacy_windows_build(win_build))
+    {
+        return "windows-win7";
+    }
+    detect_launcher_platform(os, appimage_env, exe_path)
+}
+
 pub fn current_launcher_platform() -> &'static str {
     let appimage = std::env::var("APPIMAGE").ok();
     let exe = std::env::current_exe().ok();
-    detect_launcher_platform(
+    detect_launcher_platform_for_os(
         std::env::consts::OS,
+        crate::system::current_windows_build_number(),
+        cfg!(target_vendor = "win7"),
         appimage.as_deref(),
         exe.as_deref(),
     )
@@ -479,5 +496,19 @@ mod tests {
             Some("ConquestLauncher-3.2.0.exe".into())
         );
         assert!(select_release_for_platform(&legacy, "macos-universal").is_none());
+        assert!(select_release_for_platform(&legacy, "windows-win7").is_none());
+
+        assert_eq!(
+            detect_launcher_platform_for_os("windows", Some(7601), false, None, None),
+            "windows-win7"
+        );
+        assert_eq!(
+            detect_launcher_platform_for_os("windows", Some(26100), true, None, None),
+            "windows-win7"
+        );
+        assert_eq!(
+            detect_launcher_platform_for_os("windows", Some(19045), false, None, None),
+            "windows-x64"
+        );
     }
 }

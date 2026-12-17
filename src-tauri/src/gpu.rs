@@ -8,7 +8,6 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-#[cfg(windows)]
 use serde::Deserialize;
 
 use crate::error::AppResult;
@@ -17,7 +16,6 @@ use crate::models::{AppSettings, GpuAdapterInfo};
 #[cfg(windows)]
 static APPLIED_GPU_PREFS: OnceLock<Mutex<HashSet<(String, String)>>> = OnceLock::new();
 
-#[cfg(windows)]
 #[derive(Debug, Deserialize)]
 struct WmiGpuRow {
     #[serde(rename = "Name")]
@@ -137,6 +135,135 @@ pub fn apply_gpu_env_vars(cmd: &mut tokio::process::Command, mode: &str) {
     }
 }
 
+fn build_gpu_adapter(name: &str, compat: &str, adapter_ram_bytes: u64) -> Option<GpuAdapterInfo> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() || clean_name.contains("Basic Render Driver") {
+        return None;
+    }
+    let (vendor, kind) = classify_gpu(clean_name, compat.trim());
+    let vram_mb = adapter_ram_bytes / (1024 * 1024);
+    Some(GpuAdapterInfo {
+        name: clean_name.to_string(),
+        vendor,
+        vram_mb,
+        kind,
+    })
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn decode_windows_cmd_output(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&u16s);
+    }
+    if bytes.len() >= 4 && bytes[1] == 0 && bytes[3] == 0 {
+        let u16s: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&u16s);
+    }
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_powershell_gpu_json(raw: &str) -> Vec<GpuAdapterInfo> {
+    let trimmed = raw.trim().trim_start_matches('\u{feff}');
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let rows: Vec<WmiGpuRow> = if trimmed.starts_with('[') {
+        serde_json::from_str(trimmed).unwrap_or_default()
+    } else if let Ok(single) = serde_json::from_str::<WmiGpuRow>(trimmed) {
+        vec![single]
+    } else {
+        vec![]
+    };
+    rows.into_iter()
+        .filter_map(|row| {
+            build_gpu_adapter(
+                row.name.as_deref().unwrap_or(""),
+                row.adapter_compatibility.as_deref().unwrap_or(""),
+                row.adapter_ram.unwrap_or(0),
+            )
+        })
+        .collect()
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_wmic_gpu_value_output(raw: &str) -> Vec<GpuAdapterInfo> {
+    let mut list = Vec::new();
+    let mut cur_name: Option<String> = None;
+    let mut cur_compat: Option<String> = None;
+    let mut cur_ram: Option<u64> = None;
+
+    let flush = |list: &mut Vec<GpuAdapterInfo>,
+                 cur_name: &mut Option<String>,
+                 cur_compat: &mut Option<String>,
+                 cur_ram: &mut Option<u64>| {
+        if let Some(name) = cur_name.take() {
+            let compat = cur_compat.take().unwrap_or_default();
+            let ram = cur_ram.take().unwrap_or(0);
+            if let Some(gpu) = build_gpu_adapter(&name, &compat, ram) {
+                list.push(gpu);
+            }
+        } else {
+            cur_compat.take();
+            cur_ram.take();
+        }
+    };
+
+    for raw_line in raw.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            flush(&mut list, &mut cur_name, &mut cur_compat, &mut cur_ram);
+            continue;
+        }
+        let Some((key, val)) = line.split_once('=') else {
+            continue;
+        };
+        let k = key.trim();
+        let v = val.trim();
+        if k.eq_ignore_ascii_case("Name") {
+            if cur_name.is_some() {
+                flush(&mut list, &mut cur_name, &mut cur_compat, &mut cur_ram);
+            }
+            cur_name = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("AdapterCompatibility") {
+            if cur_compat.is_some() && cur_name.is_some() {
+                flush(&mut list, &mut cur_name, &mut cur_compat, &mut cur_ram);
+            }
+            cur_compat = Some(v.to_string());
+        } else if k.eq_ignore_ascii_case("AdapterRAM") {
+            cur_ram = v.parse::<u64>().ok();
+        }
+    }
+    flush(&mut list, &mut cur_name, &mut cur_compat, &mut cur_ram);
+    list
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn parse_pipe_gpu_output(raw: &str) -> Vec<GpuAdapterInfo> {
+    let mut list = Vec::new();
+    for raw_line in raw.lines() {
+        let line = raw_line.trim().trim_start_matches('\u{feff}');
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split('|');
+        let name = parts.next().unwrap_or("").trim();
+        let compat = parts.next().unwrap_or("").trim();
+        let ram = parts.next().unwrap_or("").trim().parse::<u64>().unwrap_or(0);
+        if let Some(gpu) = build_gpu_adapter(name, compat, ram) {
+            list.push(gpu);
+        }
+    }
+    list
+}
+
 pub fn detect_gpus() -> Vec<GpuAdapterInfo> {
     #[cfg(windows)]
     {
@@ -149,35 +276,48 @@ pub fn detect_gpus() -> Vec<GpuAdapterInfo> {
         cmd.creation_flags(0x0800_0000);
         if let Ok(out) = cmd.output() {
             if out.status.success() {
-                let txt = String::from_utf8_lossy(&out.stdout);
-                let trimmed = txt.trim();
-                if !trimmed.is_empty() {
-                    let rows: Vec<WmiGpuRow> = if trimmed.starts_with('[') {
-                        serde_json::from_str(trimmed).unwrap_or_default()
-                    } else if let Ok(single) = serde_json::from_str::<WmiGpuRow>(trimmed) {
-                        vec![single]
-                    } else {
-                        vec![]
-                    };
-                    let mut list = Vec::new();
-                    for row in rows {
-                        let name = row.name.unwrap_or_default().trim().to_string();
-                        if name.is_empty() || name.contains("Basic Render Driver") {
-                            continue;
-                        }
-                        let compat = row.adapter_compatibility.unwrap_or_default();
-                        let (vendor, kind) = classify_gpu(&name, &compat);
-                        let vram_mb = row.adapter_ram.unwrap_or(0) / (1024 * 1024);
-                        list.push(GpuAdapterInfo {
-                            name,
-                            vendor,
-                            vram_mb,
-                            kind,
-                        });
-                    }
-                    if !list.is_empty() {
-                        return list;
-                    }
+                let txt = decode_windows_cmd_output(&out.stdout);
+                let list = parse_powershell_gpu_json(&txt);
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+
+        // Fallback 1: WMIC works out of the box on stock Windows 7 SP1 (PowerShell 2.0 lacks Get-CimInstance & ConvertTo-Json).
+        let mut wmic = Command::new("wmic");
+        wmic.args([
+            "path",
+            "Win32_VideoController",
+            "get",
+            "Name,AdapterCompatibility,AdapterRAM",
+            "/value",
+        ]);
+        wmic.creation_flags(0x0800_0000);
+        if let Ok(out) = wmic.output() {
+            if out.status.success() {
+                let txt = decode_windows_cmd_output(&out.stdout);
+                let list = parse_wmic_gpu_value_output(&txt);
+                if !list.is_empty() {
+                    return list;
+                }
+            }
+        }
+
+        // Fallback 2: PowerShell 2.0-compatible Get-WmiObject pipe output (no ConvertTo-Json required).
+        let mut ps2 = Command::new("powershell");
+        ps2.args([
+            "-NoProfile",
+            "-Command",
+            "Get-WmiObject Win32_VideoController | ForEach-Object { '{0}|{1}|{2}' -f $_.Name,$_.AdapterCompatibility,$_.AdapterRAM }",
+        ]);
+        ps2.creation_flags(0x0800_0000);
+        if let Ok(out) = ps2.output() {
+            if out.status.success() {
+                let txt = decode_windows_cmd_output(&out.stdout);
+                let list = parse_pipe_gpu_output(&txt);
+                if !list.is_empty() {
+                    return list;
                 }
             }
         }
@@ -496,5 +636,44 @@ mod tests {
 
         let desktop = format_linux_autostart_desktop(r#"/home/a"b/$c/100%/Conquest.AppImage"#);
         assert!(desktop.contains(r#"Exec="/home/a\"b/\$c/100%%/Conquest.AppImage""#));
+    }
+
+    #[test]
+    fn parses_windows_gpu_fallbacks_for_win7_wmic_and_ps2() {
+        let ps_json = r#"[{"Name":"NVIDIA GeForce GTX 1060 6GB","AdapterCompatibility":"NVIDIA","AdapterRAM":4293918720},{"Name":"Microsoft Basic Render Driver","AdapterCompatibility":"Microsoft","AdapterRAM":0}]"#;
+        let parsed_json = parse_powershell_gpu_json(ps_json);
+        assert_eq!(parsed_json.len(), 1);
+        assert_eq!(parsed_json[0].vendor, "NVIDIA");
+        assert_eq!(parsed_json[0].kind, "discrete");
+        assert_eq!(parsed_json[0].vram_mb, 4095);
+
+        let wmic_out = "\r\r\nAdapterCompatibility=Intel Corporation\r\r\nAdapterRAM=1073741824\r\r\nName=Intel(R) HD Graphics 4000\r\r\n\r\r\nAdapterCompatibility=Advanced Micro Devices, Inc.\r\r\nAdapterRAM=2147483648\r\r\nName=AMD Radeon RX 570 Series\r\r\n\r\r\nAdapterCompatibility=Microsoft\r\r\nAdapterRAM=\r\r\nName=Microsoft Basic Render Driver\r\r\n";
+        let parsed_wmic = parse_wmic_gpu_value_output(wmic_out);
+        assert_eq!(parsed_wmic.len(), 2);
+        assert_eq!(parsed_wmic[0].name, "Intel(R) HD Graphics 4000");
+        assert_eq!(parsed_wmic[0].vendor, "Intel");
+        assert_eq!(parsed_wmic[0].kind, "integrated");
+        assert_eq!(parsed_wmic[0].vram_mb, 1024);
+        assert_eq!(parsed_wmic[1].name, "AMD Radeon RX 570 Series");
+        assert_eq!(parsed_wmic[1].vendor, "AMD");
+        assert_eq!(parsed_wmic[1].kind, "discrete");
+        assert_eq!(parsed_wmic[1].vram_mb, 2048);
+
+        let ps2_out = "NVIDIA GeForce GT 730|NVIDIA|2147483648\r\nMicrosoft Basic Render Driver|Microsoft|0\r\n";
+        let parsed_ps2 = parse_pipe_gpu_output(ps2_out);
+        assert_eq!(parsed_ps2.len(), 1);
+        assert_eq!(parsed_ps2[0].name, "NVIDIA GeForce GT 730");
+        assert_eq!(parsed_ps2[0].vendor, "NVIDIA");
+        assert_eq!(parsed_ps2[0].vram_mb, 2048);
+
+        // Verify UTF-16LE BOM output decoding (some Windows WMIC locales emit UTF-16LE)
+        let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
+        for cu in "Name=NVIDIA GeForce GTX 750 Ti\r\n".encode_utf16() {
+            utf16_bytes.extend_from_slice(&cu.to_le_bytes());
+        }
+        let decoded = decode_windows_cmd_output(&utf16_bytes);
+        let parsed_u16 = parse_wmic_gpu_value_output(&decoded);
+        assert_eq!(parsed_u16.len(), 1);
+        assert_eq!(parsed_u16[0].name, "NVIDIA GeForce GTX 750 Ti");
     }
 }

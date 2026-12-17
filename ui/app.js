@@ -2126,15 +2126,29 @@ function renderRadialPlaytimeChart(pt) {
   const totalSec = days.reduce((acc, d) => acc + (d.seconds || 0), 0);
   const r = 58;
   const C = 2 * Math.PI * r;
-  const ringPalette = [
-    "color-mix(in srgb, var(--accent) 48%, #94a3b8)",
-    "color-mix(in srgb, var(--accent) 62%, #cbd5e1)",
-    "color-mix(in srgb, var(--accent) 76%, #e2e8f0)",
-    "color-mix(in srgb, var(--accent) 88%, #ffffff)",
-    "var(--accent)",
-    "var(--accent-hover)",
-    "#22c55e",
-  ];
+  const supportsColorMix =
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("color", "color-mix(in srgb, #000 50%, #fff)");
+  const ringPalette = supportsColorMix
+    ? [
+        "color-mix(in srgb, var(--accent) 48%, #94a3b8)",
+        "color-mix(in srgb, var(--accent) 62%, #cbd5e1)",
+        "color-mix(in srgb, var(--accent) 76%, #e2e8f0)",
+        "color-mix(in srgb, var(--accent) 88%, #ffffff)",
+        "var(--accent)",
+        "var(--accent-hover)",
+        "#22c55e",
+      ]
+    : [
+        "#b66673",
+        "#d66a70",
+        "#dd5356",
+        "#e04040",
+        "var(--accent)",
+        "var(--accent-hover)",
+        "#22c55e",
+      ];
 
   let segSvg = "";
   if (totalSec > 0) {
