@@ -1,32 +1,54 @@
 <p align="center">
-  <img src="ui/assets/server-icon.png" alt="Conquest Launcher" width="96" />
+  <img src="ui/assets/conquest_title.png" alt="Conquest Launcher" width="320" />
 </p>
 
 <h1 align="center">Conquest Launcher</h1>
 
 <p align="center">
-  High performance Rust and Tauri 2 desktop launcher for Minecraft Java Edition and Horizon Rust Edition.
+  Fast Rust and Tauri 2 desktop launcher for Minecraft Java Edition and Horizon Rust Edition.
 </p>
 
-## Highlights
+<p align="center">
+  <a href="https://github.com/MrKimCoco/Conquest-Launcher/releases/latest">Latest Release</a> ·
+  <a href="https://www.conquestmc.top">Website</a>
+</p>
 
-- **Dual Engine Support:** Launch vanilla, Fabric, Forge, NeoForge and Quilt Java profiles alongside native **Horizon Rust Edition** nightly builds with automatic Official `.minecraft` resource hooking.
-- **High Speed Parallel Downloader:** 8 stream HTTP Range chunked downloads with HTTP/2 multiplexing, live throughput readouts and SHA verified integrity checks.
-- **Unified Workshop:** Browse and install mods, modpacks, resource packs, shaders, data packs and worlds from Modrinth and CurseForge with live synchronized install state between the catalog and detail views.
-- **Signature Play Stage:**
-  - Magnetic vertical profile rail along the left edge with dynamic peak curvature on hover, wheel scrolling and configurable hold to launch.
-  - Active Launch Profile card with emerald launch energy wave and 3D flip into a live session timer, real time mini console and instant controls.
-  - Circular 7 day playtime radial chart with interactive day breakdown.
-  - Auto hiding bottom navigation dock that springs upward on hover.
-- **Custom Wallpapers and Parallax:** Built in Conquest static and animated GIF wallpaper presets, custom PNG, JPG, WebP and GIF upload up to 25 MB, automatic quality scaling, darkness and softness sliders, and GPU mouse tracking parallax.
-- **Cloud Friends:** MongoDB Atlas backed friend requests, live online presence and one click server joining through the bundled Cloudflare Worker.
-- **Automatic Updates:** Bottom left update card with hands free automatic background download and installer launch when automatic updates are enabled.
+## Downloads
+
+Prebuilt binaries for every desktop platform are published on the [GitHub Releases](https://github.com/MrKimCoco/Conquest-Launcher/releases/latest) page alongside `SHA256SUMS.txt`:
+
+| Platform | Package | Notes |
+| --- | --- | --- |
+| Windows 7 SP1 to Windows 11 x64 | `ConquestLauncher-3.2.3.exe` and `-setup.exe` | Single unified binary verified for Windows 7 through Windows 11 |
+| macOS Apple Silicon and Intel | `ConquestLauncher-3.2.3-macos-universal.dmg` | Universal binary bundle |
+| Linux x64 | `ConquestLauncher-3.2.3-linux-x64.AppImage` and `.deb` | Portable AppImage and Debian package |
+
+## Features
+
+- **Dual Engine Support:** Run Vanilla, Fabric, Forge, NeoForge and Quilt Java profiles alongside native **Horizon Rust Edition** nightly builds with automatic official `.minecraft` resource detection.
+- **Parallel Download Engine:** Multi-stream HTTP Range chunked downloads with HTTP/2 multiplexing, live speed indicators and SHA integrity verification.
+- **Unified Workshop:** Search, inspect and install mods, modpacks, resource packs, shaders, data packs and worlds from Modrinth and CurseForge with synchronized install state, full-screen gallery zoom, sliding pagination and animated grid to list switching.
+- **Play Command Stage:**
+  - Side-expanding profile panels with instant emerald launch wave and 3D flip into a live session timer, mini console and quick stop controls.
+  - Magnetic vertical profile rail along the left edge with dynamic hover curvature, smooth wheel scrolling and configurable hold to launch.
+  - Interactive 7 day playtime donut, playtime streak flame, unlockable badges and live hourly weather sky scrubber.
+  - Direct **Recent Worlds** launch straight into saved worlds from the Play view.
+  - **Minecraft Patch Notes** drill-down treemap with cover artwork.
+  - Auto-hiding bottom navigation dock that springs upward on hover.
+- **Built-in Utilities:**
+  - Single-window embedded browser with quick bookmarks and safe exit controls.
+  - Integrated Spotify music drawer and compact titlebar mini player.
+  - Global `Ctrl K` search across profiles, saved worlds, settings, Modrinth and CurseForge.
+  - Fast account switcher supporting Microsoft and offline accounts.
+- **Lightweight Backgrounds:** Crisp Obsidian-Prism ASCII matrix and minimalist grid stages plus custom PNG, JPG, WebP and GIF upload with darkness, softness and optional parallax controls.
+- **Social and Rich Presence:** Built-in friend requests, live online status, quick server join and Discord Rich Presence.
+- **Automatic In-Place Updates:** Built-in update card that downloads, verifies and applies new releases cleanly in place.
 
 ## Project Structure
 
-- `src-tauri/` — Rust backend, process manager, parallel downloader, Horizon Rust runtime bridge, SQLite storage and Tauri IPC commands.
-- `ui/` — Frontend stage, themes, 8 locale translations, custom icons and built in Conquest wallpaper presets.
-- `social-worker/` — Cloudflare Worker bridging Conquest Launcher to MongoDB Atlas for cloud friends and presence.
+- `src-tauri/`: Rust backend covering process management, parallel downloader, Horizon Rust bridge, Java runtime provisioning, SQLite storage and Tauri IPC commands.
+- `ui/`: Frontend interface, themes, 8 locale translations, interactive animations and custom assets.
+- `scripts/`: Build and verification helpers for unified Windows packaging.
 
 ## Local Development
 
@@ -39,23 +61,23 @@ npx tauri dev
 
 ```powershell
 cd src-tauri
-cargo test --quiet
+cargo test --locked --quiet
 cd ..
 npx tauri build
 ```
 
-Built artifacts are emitted to `src-tauri/target/release/conquest-launcher.exe` and `src-tauri/target/release/bundle/nsis/`.
+Built binaries are written to `src-tauri/target/release/` and installer bundles to `src-tauri/target/release/bundle/`.
 
-## Windows Compatibility
+## Windows 7 to Windows 11 Compatibility
 
-A single unified **`ConquestLauncher-<version>.exe`** (and `-setup.exe`) supports **Windows 7 SP1, Windows 8, Windows 10, and Windows 11 (x64)** — built with Rust `x86_64-win7-windows-msvc`, static CRT, `ole32.dll` COM bindings, and `YY-Thunks` so zero Windows 8+/10+/UCRT imports are required. `src-tauri/Cargo.toml` and `Cargo.lock` remain compatible with Rust stable for easy rollback.
+A single unified `ConquestLauncher-<version>.exe` and `-setup.exe` supports **Windows 7 SP1, Windows 8, Windows 10 and Windows 11 x64**. It is compiled with Rust `x86_64-win7-windows-msvc`, static CRT, `ole32.dll` COM bindings and `YY-Thunks` so no Windows 8 or Windows 10 exclusive API imports remain.
 
-- **WebView2 Runtime Requirement:** Windows 10 and 11 include WebView2. Windows 7 SP1 requires **Microsoft Edge WebView2 Runtime v109 (`109.0.1518.140`)**, the final release supporting Windows 7. Install the offline **WebView2 Evergreen Standalone Installer v109 (x64)** or extract the **WebView2 Fixed Version Runtime v109 (x64)** into a `WebView2` folder next to `ConquestLauncher-<version>.exe` (or set `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`).
-- **Horizon Rust on Windows 7:** On Windows 7 and 8, Conquest Launcher checks `MrKimCoco/horizon-win7` for a compatible Windows 7 build first. When only upstream Windows 10+ builds are available, it prevents cryptic `ProcessPrng` loader errors and guides users to `VxKex-NEXT` or standard Minecraft Java profiles with G1GC.
-- **Local Unified Windows Build and PE Import Verification:**
+- **WebView2 Runtime:** Windows 10 and 11 include WebView2 out of the box. Windows 7 SP1 requires **Microsoft Edge WebView2 Runtime v109**, either via the offline Evergreen Standalone Installer v109 x64 or by extracting the Fixed Version Runtime v109 x64 into a `WebView2` folder beside the launcher executable.
+- **Horizon Rust on Windows 7:** On Windows 7 and 8, Conquest Launcher automatically prioritizes Windows 7 compatible Horizon builds and guides users cleanly whenever an upstream build requires a newer OS.
+- **Local Unified Windows Build and Verification:**
 
 ```powershell
 rustup toolchain install nightly-2026-12-17 --component rust-src
 ./scripts/build-win7.ps1 -NightlyToolchain nightly-2026-12-17
-python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.2.exe --verbose
+python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.3.exe --verbose
 ```
