@@ -207,10 +207,17 @@ const state = {
   contextMenuInstId: null,
   introPlayed: false,
   skinViewer: null,
+  skinLobby: null,
   selectedSkinId: null,
+  selectedDefaultSkinId: null,
   skinVariant: "classic",
   skinAnim: "idle",
   skinSyncSeq: 0,
+  wardrobeTab: "skins",
+  pendingCapeId: undefined,
+  lastEnabledCapeId: null,
+  skinSearchQuery: "",
+  capeSearchQuery: "",
   msaCapes: [],
   activeCapeId: null,
   capeOwnerAccountId: null,
@@ -1141,6 +1148,13 @@ function renderAccountUI() {
     el("sidebar-account-head").src = renderFallbackPlayerHead("Conquest");
   }
 
+  state.skinLobby?.setNametag?.(active?.username || "Player");
+  if (el("wardrobe-account-sub")) {
+    el("wardrobe-account-sub").textContent = active
+      ? `${active.username} · ${active.kind === "msa" ? "Microsoft Account" : "Offline Account"}`
+      : "Skins and Official Capes";
+  }
+
   if (window.ConquestUX?.renderAccountSwitcherMenu) {
     window.ConquestUX.renderAccountSwitcherMenu(
       state.accounts,
@@ -1604,6 +1618,7 @@ function setView(viewName) {
     hideSpotifyDrawer(false);
   }
   el("main-pane")?.classList.toggle("browser-active", viewName === "browser");
+  el("main-pane")?.classList.toggle("skins-active", viewName === "skins");
   for (const sec of ["view-play", "view-profiles", "view-instance-detail", "view-modhub", "view-project-detail", "view-skins", "view-friends", "view-browser"]) {
     el(sec)?.classList.toggle("hidden", sec !== `view-${viewName}`);
   }
@@ -3978,20 +3993,110 @@ function applySkinOuterLayer() {
 }
 
 function applySkinViewerFacing() {
+  // Camera orbits smoothly around the player in the 3D lobby; keep player facing forward
   const p = state.skinViewer?.playerObject;
   if (p) {
-    p.rotation.y = state.skinViewerFacingBack ? Math.PI : 0;
+    p.rotation.y = 0;
+  }
+}
+
+function getEffectiveCapeId() {
+  return state.pendingCapeId !== undefined ? state.pendingCapeId || null : state.activeCapeId || null;
+}
+
+function hasWardrobePendingChanges() {
+  const active = state.accounts.find((a) => a.active) || state.accounts[0];
+  const skinChanged = Boolean(state.selectedSkinId || state.selectedDefaultSkinId);
+  const capeChanged =
+    state.pendingCapeId !== undefined && (state.pendingCapeId || null) !== (state.activeCapeId || null);
+  const variantChanged = Boolean(active && state.skinVariant && active.skinVariant && state.skinVariant !== active.skinVariant);
+  return skinChanged || capeChanged || variantChanged;
+}
+
+function syncWardrobeHeaderAndSave() {
+  const active = state.accounts.find((a) => a.active) || state.accounts[0];
+  const isMsa = active?.kind === "msa";
+  const effCapeId = getEffectiveCapeId();
+  const effCape = state.msaCapes.find((c) => c.id === effCapeId);
+  if (effCapeId) state.lastEnabledCapeId = effCapeId;
+
+  const capeSw = el("wardrobe-cape-switch");
+  const capeSub = el("wardrobe-cape-sub");
+  if (capeSw) {
+    capeSw.setAttribute("aria-checked", String(Boolean(effCapeId)));
+    capeSw.disabled = !isMsa || state.msaCapes.length === 0;
+  }
+  if (capeSub) {
+    capeSub.textContent = effCape ? effCape.alias || effCape.id : isMsa ? "None" : "Microsoft only";
+  }
+
+  const elySw = el("wardrobe-elytra-switch");
+  const elySub = el("wardrobe-elytra-sub");
+  const isEly = state.capeBackMode === "elytra";
+  if (elySw) {
+    elySw.setAttribute("aria-checked", String(isEly));
+    elySw.disabled = !effCapeId;
+  }
+  if (elySub) elySub.textContent = isEly ? "Elytra" : "Cape";
+
+  const previewBar = el("wardrobe-preview-bar");
+  const previewTxt = el("wardrobe-preview-text");
+  const saveBtn = el("wardrobe-save-btn");
+  const dirty = hasWardrobePendingChanges();
+  if (saveBtn) saveBtn.disabled = !dirty;
+
+  if (previewBar && previewTxt) {
+    if (!dirty) {
+      previewBar.classList.add("hidden");
+    } else {
+      const parts = [];
+      if (state.selectedDefaultSkinId) {
+        const spec = DEFAULT_SKIN_SPECS.find((s) => s.id === state.selectedDefaultSkinId);
+        if (spec) parts.push(spec.name);
+      } else if (state.selectedSkinId) {
+        const sk = state.skins.find((s) => s.id === state.selectedSkinId);
+        if (sk) parts.push(sk.name);
+      }
+      if (state.pendingCapeId !== undefined && (state.pendingCapeId || null) !== (state.activeCapeId || null)) {
+        parts.push(effCape ? `${effCape.alias || effCape.id} Cape` : "No Cape");
+      }
+      if (parts.length === 0) {
+        parts.push(`${state.skinVariant === "slim" ? "Slim" : "Classic"} model`);
+      }
+      previewTxt.textContent = `Previewing ${parts.join(", ")} · Click Save`;
+      previewBar.classList.remove("hidden");
+    }
+  }
+
+  const footCnt = el("wardrobe-footer-count");
+  if (footCnt) {
+    if (state.wardrobeTab === "capes") {
+      footCnt.textContent = `${state.msaCapes.length} Official ${state.msaCapes.length === 1 ? "Cape" : "Capes"}`;
+    } else {
+      const total = state.skins.length + DEFAULT_SKIN_SPECS.length;
+      footCnt.textContent = `${total} Skins`;
+    }
+  }
+}
+
+function setWardrobeTab(tab, moveCamera = true) {
+  const next = tab === "capes" ? "capes" : "skins";
+  state.wardrobeTab = next;
+  for (const b of document.querySelectorAll("[data-wardrobe-tab]")) {
+    const on = b.getAttribute("data-wardrobe-tab") === next;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-selected", String(on));
+  }
+  el("wardrobe-panel-skins")?.classList.toggle("hidden", next !== "skins");
+  el("wardrobe-panel-capes")?.classList.toggle("hidden", next !== "capes");
+  syncWardrobeHeaderAndSave();
+  if (moveCamera) {
+    state.skinLobby?.moveToPreset?.(next);
   }
 }
 
 function updateCapeBackModeButtons() {
-  const isElytra = state.capeBackMode === "elytra";
-  if (el("skin-back-cape-btn")) {
-    el("skin-back-cape-btn").className = `btn btn-sm ${!isElytra ? "btn-primary" : "btn-secondary"}`;
-  }
-  if (el("skin-back-elytra-btn")) {
-    el("skin-back-elytra-btn").className = `btn btn-sm ${isElytra ? "btn-primary" : "btn-secondary"}`;
-  }
+  syncWardrobeHeaderAndSave();
 }
 
 async function loadCapeSafely(capeDataUrl) {
@@ -4023,7 +4128,10 @@ async function renderCapesSection(capes = [], activeCapeId = null, warning = nul
       noteEl.textContent = t(state.lang, "capesMsaOnlyHint");
       noteEl.classList.remove("hidden");
     }
-    if (gridEl) gridEl.innerHTML = "";
+    if (gridEl) {
+      gridEl.innerHTML = `<div class="wardrobe-empty">Sign in with a Microsoft Account to equip official Minecraft capes.</div>`;
+    }
+    syncWardrobeHeaderAndSave();
     return;
   }
 
@@ -4034,7 +4142,8 @@ async function renderCapesSection(capes = [], activeCapeId = null, warning = nul
       noteEl.textContent = warning || t(state.lang, "capesEmptyHint");
       noteEl.classList.remove("hidden");
     }
-    if (gridEl) gridEl.innerHTML = "";
+    if (gridEl) gridEl.innerHTML = `<div class="wardrobe-empty">No official capes unlocked on this account yet.</div>`;
+    syncWardrobeHeaderAndSave();
     return;
   }
 
@@ -4048,8 +4157,13 @@ async function renderCapesSection(capes = [], activeCapeId = null, warning = nul
   }
 
   if (!gridEl) return;
+  const q = (state.capeSearchQuery || "").trim().toLowerCase();
+  const filtered = q
+    ? capes.filter((c) => `${c.alias || ""} ${c.id || ""}`.toLowerCase().includes(q))
+    : capes;
+
   const thumbs = await Promise.all(
-    capes.map(async (c) => {
+    filtered.map(async (c) => {
       if (!c.dataUrl) return "";
       let th = state.capeThumbCache.get(c.dataUrl);
       if (!th) {
@@ -4060,30 +4174,45 @@ async function renderCapesSection(capes = [], activeCapeId = null, warning = nul
     })
   );
 
-  const noneCard = `
-    <button type="button" class="cape-card ${!activeCapeId ? "active" : ""}" data-equip-cape="">
-      <div class="cape-thumb-stage">
-        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>
-      </div>
-      <div class="cape-card-name">${escapeHtml(t(state.lang, "capeNone"))}</div>
-    </button>`;
+  const effCapeId = getEffectiveCapeId();
+  const noneActive = !activeCapeId;
+  const nonePreview = state.pendingCapeId === "" && Boolean(activeCapeId);
+  const noneCard = !q
+    ? `
+      <button type="button" class="wardrobe-card ${nonePreview ? "is-preview" : !effCapeId ? "is-active" : ""}" data-equip-cape="">
+        <div class="wardrobe-card-thumb">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>
+        </div>
+        <div class="wardrobe-card-name">${escapeHtml(t(state.lang, "capeNone"))}</div>
+        <div class="wardrobe-card-meta">
+          <span class="wardrobe-pill-tag ${nonePreview ? "is-preview" : noneActive ? "is-active" : ""}">${nonePreview ? "Preview" : noneActive ? "Active" : "Hide"}</span>
+        </div>
+      </button>`
+    : "";
 
   gridEl.innerHTML =
     noneCard +
-    capes
+    filtered
       .map((c, idx) => {
-        const isAct = activeCapeId === c.id;
+        const isEquipped = activeCapeId === c.id;
+        const isPreview = state.pendingCapeId !== undefined && state.pendingCapeId === c.id && !isEquipped;
+        const isSelected = effCapeId === c.id;
         const thumb = thumbs[idx];
+        const tagText = isPreview ? "Preview" : isEquipped ? "Active" : "Owned";
+        const tagCls = isPreview ? "is-preview" : isEquipped ? "is-active" : "";
         return `
-          <button type="button" class="cape-card ${isAct ? "active" : ""}" data-equip-cape="${escapeHtml(c.id)}" title="${escapeHtml(c.alias || c.id)}">
-            <div class="cape-thumb-stage">
-              ${thumb ? `<img class="cape-thumb-img" src="${thumb}" alt="${escapeHtml(c.alias || c.id)}" />` : `<span class="subtext" style="margin:0;">?</span>`}
+          <button type="button" class="wardrobe-card ${isPreview ? "is-preview" : isSelected ? "is-active" : ""}" data-equip-cape="${escapeHtml(c.id)}" title="${escapeHtml(c.alias || c.id)}">
+            <div class="wardrobe-card-thumb">
+              ${thumb ? `<img src="${thumb}" alt="${escapeHtml(c.alias || c.id)}" />` : `<span class="subtext" style="margin:0;">?</span>`}
             </div>
-            <div class="cape-card-name">${escapeHtml(c.alias || c.id)}</div>
-            ${isAct ? `<span class="badge badge-emerald" style="font-size:10px;padding:1px 6px;">${escapeHtml(t(state.lang, "capeActiveBadge"))}</span>` : ""}
+            <div class="wardrobe-card-name">${escapeHtml(c.alias || c.id)}</div>
+            <div class="wardrobe-card-meta">
+              <span class="wardrobe-pill-tag ${tagCls}">${tagText}</span>
+            </div>
           </button>`;
       })
       .join("");
+  syncWardrobeHeaderAndSave();
 }
 
 async function applyMsaProfileToWardrobe(prof, active, { updateSkin = true } = {}) {
@@ -4091,13 +4220,16 @@ async function applyMsaProfileToWardrobe(prof, active, { updateSkin = true } = {
   state.capeOwnerAccountId = active?.id || null;
   state.msaCapes = prof.capes || [];
   state.activeCapeId = prof.activeCapeId || null;
+  if (state.activeCapeId) state.lastEnabledCapeId = state.activeCapeId;
   if (active) {
     active.capeId = prof.activeCapeId || null;
     if (prof.variant) active.skinVariant = prof.variant;
   }
 
   await renderCapesSection(state.msaCapes, state.activeCapeId, prof.warning || null, isMsa);
-  await loadCapeSafely(prof.activeCapeDataUrl || null);
+  const effCapeId = getEffectiveCapeId();
+  const effCape = state.msaCapes.find((c) => c.id === effCapeId);
+  await loadCapeSafely(effCape?.dataUrl || prof.activeCapeDataUrl || null);
 
   if (updateSkin && state.skinViewer) {
     state.skinVariant = prof.variant || state.skinVariant || "classic";
@@ -4114,38 +4246,128 @@ async function applyMsaProfileToWardrobe(prof, active, { updateSkin = true } = {
     state.headCache.set(active.id, head);
     refreshAllAccountHeadImgs(active.id, head);
   }
+  syncWardrobeHeaderAndSave();
+}
+
+async function previewMsaCape(capeId) {
+  const active = state.accounts.find((a) => a.active);
+  if (!active || active.kind !== "msa") {
+    showToast("Sign in with a Microsoft Account to preview official capes.", "err");
+    return;
+  }
+  const targetCapeId = capeId || "";
+  state.pendingCapeId = targetCapeId === (state.activeCapeId || "") ? undefined : targetCapeId;
+  const chosen = state.msaCapes.find((c) => c.id === targetCapeId);
+  await loadCapeSafely(chosen?.dataUrl || null);
+  state.skinLobby?.moveToPreset?.("capes");
+  await renderCapesSection(state.msaCapes, state.activeCapeId, null, true);
 }
 
 async function equipMsaCape(capeId) {
-  const active = state.accounts.find((a) => a.active);
-  if (!active || active.kind !== "msa") return;
+  await previewMsaCape(capeId);
+}
 
-  const targetCapeId = capeId || "";
-  const prevCapeId = state.activeCapeId || "";
-  state.activeCapeId = targetCapeId || null;
-  for (const card of document.querySelectorAll("#skin-capes-grid [data-equip-cape]")) {
-    card.classList.toggle("active", (card.getAttribute("data-equip-cape") || "") === targetCapeId);
+async function resetWardrobePending() {
+  state.selectedSkinId = null;
+  state.selectedDefaultSkinId = null;
+  state.pendingCapeId = undefined;
+  const active = state.accounts.find((a) => a.active) || state.accounts[0];
+  if (active) {
+    state.skinVariant = active.skinVariant || "classic";
+    updateSkinVariantButtons();
+    const fallbackSrc = deterministicDefaultSkin(active.uuid || active.username).src;
+    try {
+      const cachedUrl = await invoke("get_account_skin_data_url", { accountId: active.id });
+      if (state.skinViewer) {
+        await state.skinViewer.loadSkin(cachedUrl || fallbackSrc, {
+          model: state.skinVariant === "slim" ? "slim" : "default",
+        });
+      }
+    } catch {
+      if (state.skinViewer) {
+        await state.skinViewer.loadSkin(fallbackSrc, {
+          model: state.skinVariant === "slim" ? "slim" : "default",
+        });
+      }
+    }
+    applySkinOuterLayer();
+    const activeCape = state.msaCapes.find((c) => c.id === state.activeCapeId);
+    await loadCapeSafely(activeCape?.dataUrl || null);
   }
+  await Promise.all([
+    renderSkinLibrary(),
+    renderDefaultSkinGrid(),
+    renderCapesSection(state.msaCapes, state.activeCapeId, null, active?.kind === "msa"),
+  ]);
+  syncWardrobeHeaderAndSave();
+}
 
-  const chosen = state.msaCapes.find((c) => c.id === targetCapeId);
-  await loadCapeSafely(chosen?.dataUrl || null);
-  if (targetCapeId) {
-    state.skinViewerFacingBack = true;
-    applySkinViewerFacing();
+async function saveWardrobePending() {
+  const active = state.accounts.find((a) => a.active) || state.accounts[0];
+  if (!active) {
+    showToast("Sign in or add an account first.", "err");
+    return;
   }
+  const saveBtn = el("wardrobe-save-btn");
+  const runSave = async () => {
+    let savedAny = false;
+    let skinToasted = false;
+    // 1. Save pending skin (default or saved)
+    if (state.selectedDefaultSkinId) {
+      await equipDefaultSkin(state.selectedDefaultSkinId, null);
+      savedAny = true;
+      skinToasted = true;
+    } else if (state.selectedSkinId) {
+      await applySavedSkinById(state.selectedSkinId, state.skinVariant, null);
+      savedAny = true;
+      skinToasted = true;
+    } else if (active.skinVariant && state.skinVariant !== active.skinVariant) {
+      const fallback = state.skins[0];
+      if (fallback) {
+        await applySavedSkinById(fallback.id, state.skinVariant, null);
+        savedAny = true;
+        skinToasted = true;
+      }
+    }
+
+    // 2. Save pending Mojang official cape
+    if (state.pendingCapeId !== undefined && active.kind === "msa") {
+      const targetCapeId = state.pendingCapeId || null;
+      const prof = await invoke("set_msa_cape", {
+        accountId: active.id,
+        capeId: targetCapeId,
+      });
+      state.pendingCapeId = undefined;
+      await applyMsaProfileToWardrobe(prof, active, { updateSkin: false });
+      savedAny = true;
+    }
+
+    state.selectedSkinId = null;
+    state.selectedDefaultSkinId = null;
+    state.pendingCapeId = undefined;
+    await Promise.all([
+      renderSkinLibrary(),
+      renderDefaultSkinGrid(),
+      renderCapesSection(state.msaCapes, state.activeCapeId, null, active.kind === "msa"),
+    ]);
+    syncWardrobeHeaderAndSave();
+    if (savedAny) {
+      state.skinLobby?.triggerWave?.(1.8);
+      if (!skinToasted) showToast("Wardrobe saved to account", "ok");
+    }
+  };
 
   try {
-    const prof = await invoke("set_msa_cape", {
-      accountId: active.id,
-      capeId: targetCapeId || null,
-    });
-    await applyMsaProfileToWardrobe(prof, active, { updateSkin: false });
-    showToast("Cape updated!", "ok");
+    if (window.ConquestUX?.runMorphButton && saveBtn) {
+      await window.ConquestUX.runMorphButton(saveBtn, runSave, {
+        loadingLabel: "Saving",
+        doneLabel: "Saved",
+        resetMs: 1200,
+      });
+    } else {
+      await runSave();
+    }
   } catch (err) {
-    state.activeCapeId = prevCapeId || null;
-    await renderCapesSection(state.msaCapes, state.activeCapeId, null, true);
-    const prevObj = state.msaCapes.find((c) => c.id === prevCapeId);
-    await loadCapeSafely(prevObj?.dataUrl || null);
     showToast(err, "err");
   }
 }
@@ -4153,25 +4375,42 @@ async function equipMsaCape(capeId) {
 async function initOrRefreshSkinStudio(forceNetwork = false) {
   const seq = ++state.skinSyncSeq;
   const canvas = el("skin-3d-canvas");
+  const stage = el("skin-3d-stage");
+  const active = state.accounts.find((a) => a.active) || state.accounts[0];
+
   if (!state.skinViewer && window.skinview3d && canvas) {
+    const rect = stage?.getBoundingClientRect();
     state.skinViewer = new window.skinview3d.SkinViewer({
       canvas,
-      width: 300,
-      height: 360,
+      width: Math.max(320, Math.round(rect?.width || 960)),
+      height: Math.max(320, Math.round(rect?.height || 640)),
     });
-    state.skinViewer.zoom = 0.86;
+    if (window.ConquestSkinLobby?.attachLobby) {
+      state.skinLobby = window.ConquestSkinLobby.attachLobby(
+        state.skinViewer,
+        stage,
+        active?.username || "Player"
+      );
+    }
     applySkinAnimation(state.skinAnim || "idle");
   }
+  state.skinLobby?.setNametag?.(active?.username || "Player");
+  requestAnimationFrame(() => state.skinLobby?.syncSize?.());
   syncSkinViewerPauseState();
   applySkinViewerFacing();
-  updateCapeBackModeButtons();
+  setWardrobeTab(state.wardrobeTab || "skins", false);
 
-  const active = state.accounts.find((a) => a.active) || state.accounts[0];
   const isMsa = active?.kind === "msa";
   const sameOwner = active && state.capeOwnerAccountId === active.id;
+  if (!sameOwner) {
+    state.selectedSkinId = null;
+    state.selectedDefaultSkinId = null;
+    state.pendingCapeId = undefined;
+  }
   if (!sameOwner || !isMsa) {
     state.msaCapes = [];
     state.activeCapeId = null;
+    state.pendingCapeId = undefined;
     await renderCapesSection([], null, null, isMsa);
   } else {
     await renderCapesSection(state.msaCapes, state.activeCapeId, null, true);
@@ -4209,6 +4448,7 @@ async function initOrRefreshSkinStudio(forceNetwork = false) {
     state.skins = [];
   }
   await Promise.all([renderSkinLibrary(), renderDefaultSkinGrid()]);
+  syncWardrobeHeaderAndSave();
 
   // Refresh official Mojang skin & capes asynchronously without blocking UI render
   if (active) {
@@ -4236,7 +4476,7 @@ function resetPlayerPose(playerObj) {
   if (!playerObj) return;
   playerObj.resetJoints?.();
   playerObj.position.set(0, 0, 0);
-  playerObj.rotation.set(0, state.skinViewerFacingBack ? Math.PI : 0, 0);
+  playerObj.rotation.set(0, 0, 0);
 }
 
 function applySkinAnimation(mode) {
@@ -4244,8 +4484,6 @@ function applySkinAnimation(mode) {
   for (const b of document.querySelectorAll(".skin-anim-btn")) {
     const active = b.getAttribute("data-anim") === mode;
     b.classList.toggle("active", active);
-    b.classList.toggle("btn-primary", active);
-    b.classList.toggle("btn-secondary", !active);
   }
   const v = state.skinViewer;
   if (!v || !window.skinview3d) return;
@@ -4254,6 +4492,10 @@ function applySkinAnimation(mode) {
 
   if (mode === "pause") {
     v.animation = null;
+  } else if (mode === "wave") {
+    v.animation = window.skinview3d.WaveAnimation
+      ? new window.skinview3d.WaveAnimation("right")
+      : new window.skinview3d.IdleAnimation();
   } else if (mode === "walk") {
     v.animation = new window.skinview3d.WalkingAnimation();
   } else if (mode === "run") {
@@ -4266,7 +4508,7 @@ function applySkinAnimation(mode) {
         player.skin.rightArm.rotation.x = 0.78 * Math.cos(tVal + Math.PI);
         player.skin.leftArm.rotation.z = 0.08;
         player.skin.rightArm.rotation.z = -0.08;
-        player.rotation.y = state.skinViewerFacingBack ? Math.PI : 0;
+        player.rotation.y = state.skinLobby?.getPlayerYaw?.() ?? 0;
         player.rotation.x = 0.08;
         player.position.y = 0.22 * Math.abs(Math.sin(tVal));
         if (player.cape) {
@@ -4282,8 +4524,9 @@ function applySkinAnimation(mode) {
 
 function updateSkinVariantButtons() {
   const isSlim = state.skinVariant === "slim";
-  el("skin-variant-classic").className = `btn btn-sm ${!isSlim ? "btn-primary" : "btn-secondary"}`;
-  el("skin-variant-slim").className = `btn btn-sm ${isSlim ? "btn-primary" : "btn-secondary"}`;
+  el("skin-variant-classic")?.classList.toggle("active", !isSlim);
+  el("skin-variant-slim")?.classList.toggle("active", isSlim);
+  syncWardrobeHeaderAndSave();
 }
 
 async function fetchUrlAsDataUrl(url) {
@@ -4300,11 +4543,24 @@ async function fetchUrlAsDataUrl(url) {
 
 function updateWardrobeActiveCards() {
   for (const card of document.querySelectorAll("#skin-saved-items [data-preview-skin]")) {
-    card.classList.toggle("active", card.getAttribute("data-preview-skin") === state.selectedSkinId);
+    const on = card.getAttribute("data-preview-skin") === state.selectedSkinId;
+    card.classList.toggle("is-preview", on);
+    const pill = card.querySelector(".wardrobe-pill-tag");
+    if (pill) {
+      pill.textContent = on ? "Preview" : card.getAttribute("data-model-label") || "Classic";
+      pill.classList.toggle("is-preview", on);
+    }
   }
   for (const card of document.querySelectorAll("#skin-default-grid [data-preview-default-skin]")) {
-    card.classList.toggle("active", card.getAttribute("data-preview-default-skin") === state.selectedDefaultSkinId);
+    const on = card.getAttribute("data-preview-default-skin") === state.selectedDefaultSkinId;
+    card.classList.toggle("is-preview", on);
+    const pill = card.querySelector(".wardrobe-pill-tag");
+    if (pill) {
+      pill.textContent = on ? "Preview" : "Official";
+      pill.classList.toggle("is-preview", on);
+    }
   }
+  syncWardrobeHeaderAndSave();
 }
 
 async function getCachedSkinDataUrl(skinId) {
@@ -4430,14 +4686,20 @@ async function equipDefaultSkin(defaultId, triggerBtn = null) {
 
 async function renderSkinLibrary() {
   const box = el("skin-saved-items");
+  const cntEl = el("wardrobe-saved-count");
   if (!box) return;
-  if (state.skins.length === 0) {
-    box.innerHTML = `<div class="card subtext" style="grid-column: span 2; display: flex; align-items: center; justify-content: center; min-height: 214px; text-align: center; margin: 0;">${escapeHtml(t(state.lang, "emptySkins"))}</div>`;
+  const q = (state.skinSearchQuery || "").trim().toLowerCase();
+  const list = q
+    ? state.skins.filter((s) => `${s.name || ""} ${s.sourceUsername || ""}`.toLowerCase().includes(q))
+    : state.skins;
+  if (cntEl) cntEl.textContent = String(state.skins.length);
+  if (list.length === 0) {
+    box.innerHTML = `<div class="wardrobe-empty">${escapeHtml(q ? "No matching saved skins" : t(state.lang, "emptySkins"))}</div>`;
+    syncWardrobeHeaderAndSave();
     return;
   }
-  const activeCape = state.msaCapes.find((c) => c.id === state.activeCapeId);
   const items = await Promise.all(
-    state.skins.map(async (s) => {
+    list.map(async (s) => {
       const cacheKey = `${s.id}:${s.variant}`;
       let portrait = state.skinPortraitCache.get(cacheKey);
       if (!portrait) {
@@ -4454,53 +4716,36 @@ async function renderSkinLibrary() {
   box.innerHTML = items
     .map((s) => {
       const modelLabel = s.variant === "slim" ? tr("skinVariantSlim", "Slim") : tr("skinVariantClassic", "Classic");
-      const sourceLabel = s.sourceUsername || "Local Saved";
-      const capeLabel = activeCape?.alias || activeCape?.id || tr("capeNone", "None");
+      const isPrev = state.selectedSkinId === s.id;
       return `
-        <article class="conquest-flip-card skin-flip-card ${state.selectedSkinId === s.id ? "active" : ""}" data-preview-skin="${escapeHtml(s.id)}">
-          <div class="conquest-flip-inner">
-            <div class="conquest-flip-front skin-portrait-card ${state.selectedSkinId === s.id ? "active" : ""}">
-              <div class="conquest-banner-flag" aria-hidden="true">
-                <span class="conquest-banner-title">${escapeHtml(modelLabel)}</span>
-                ${activeCape ? `<span class="conquest-banner-meta">${escapeHtml(capeLabel)}</span>` : ""}
-              </div>
-              <div class="skin-portrait-stage">
-                <img class="skin-portrait-img" src="${s.portrait}" alt="${escapeHtml(s.name)}" />
-              </div>
-              <div class="skin-portrait-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-              <div class="skin-portrait-actions">
-                <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" data-apply-skin="${escapeHtml(s.id)}">${escapeHtml(t(state.lang, "skinEquipBtn"))}</button>
-                <button type="button" class="btn btn-secondary btn-sm conquest-flip-btn" data-flip-card title="${escapeHtml(tr("btnFlipCard", "Flip Card"))}">↻ ${escapeHtml(tr("flipBtnLabel", "Flip"))}</button>
-              </div>
-            </div>
-
-            <div class="conquest-flip-back skin-portrait-card">
-              <div class="conquest-flip-back-head">
-                <strong title="${escapeHtml(s.name)}" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(s.name)}</strong>
-                <button type="button" class="btn btn-ghost btn-sm conquest-flip-btn" data-flip-card title="${escapeHtml(tr("btnFlipBack", "Flip Back"))}">↺ ${escapeHtml(tr("flipBackLabel", "Front"))}</button>
-              </div>
-              <div class="conquest-flip-stats">
-                <div class="conquest-flip-stat"><span>Model</span><strong>${escapeHtml(modelLabel)}</strong></div>
-                <div class="conquest-flip-stat"><span>Source</span><strong>${escapeHtml(sourceLabel)}</strong></div>
-                <div class="conquest-flip-stat"><span>Cape</span><strong>${escapeHtml(capeLabel)}</strong></div>
-              </div>
-              <div class="conquest-flip-actions skin-portrait-actions">
-                <button type="button" class="btn btn-primary btn-sm" style="flex: 1;" data-apply-skin="${escapeHtml(s.id)}">${escapeHtml(t(state.lang, "skinEquipBtn"))}</button>
-                <button type="button" class="btn btn-danger btn-sm" data-del-skin="${escapeHtml(s.id)}" data-del-skin-name="${escapeHtml(s.name)}" title="${escapeHtml(t(state.lang, "btnDelete"))}">✕</button>
-              </div>
-            </div>
+        <div class="wardrobe-card ${isPrev ? "is-preview" : ""}" role="button" tabindex="0" data-preview-skin="${escapeHtml(s.id)}" data-model-label="${escapeHtml(modelLabel)}">
+          <button type="button" class="wardrobe-del-btn" data-del-skin="${escapeHtml(s.id)}" data-del-skin-name="${escapeHtml(s.name)}" title="${escapeHtml(t(state.lang, "btnDelete"))}" aria-label="Delete skin">✕</button>
+          <div class="wardrobe-card-thumb">
+            <img src="${s.portrait}" alt="${escapeHtml(s.name)}" />
           </div>
-        </article>`;
+          <div class="wardrobe-card-name" title="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
+          <div class="wardrobe-card-meta">
+            <span class="wardrobe-pill-tag ${isPrev ? "is-preview" : ""}">${escapeHtml(isPrev ? "Preview" : modelLabel)}</span>
+          </div>
+        </div>`;
     })
     .join("");
+  syncWardrobeHeaderAndSave();
 }
 
 async function renderDefaultSkinGrid() {
   const box = el("skin-default-grid");
   if (!box) return;
-  const activeCape = state.msaCapes.find((c) => c.id === state.activeCapeId);
+  const q = (state.skinSearchQuery || "").trim().toLowerCase();
+  const list = q
+    ? DEFAULT_SKIN_SPECS.filter((s) => s.name.toLowerCase().includes(q))
+    : DEFAULT_SKIN_SPECS;
+  if (list.length === 0) {
+    box.innerHTML = `<div class="wardrobe-empty">No matching default skins</div>`;
+    return;
+  }
   const items = await Promise.all(
-    DEFAULT_SKIN_SPECS.map(async (spec) => {
+    list.map(async (spec) => {
       let portrait = state.defaultSkinPortraits.get(spec.id);
       if (!portrait) {
         portrait = await renderFullBodySkinPortrait(spec.src, spec.variant);
@@ -4511,42 +4756,17 @@ async function renderDefaultSkinGrid() {
   );
   box.innerHTML = items
     .map((spec) => {
-      const modelLabel = spec.variant === "slim" ? tr("skinVariantSlim", "Slim") : tr("skinVariantClassic", "Classic");
-      const capeLabel = activeCape?.alias || activeCape?.id || tr("capeNone", "None");
+      const isPrev = state.selectedDefaultSkinId === spec.id;
       return `
-        <article class="conquest-flip-card skin-flip-card ${state.selectedDefaultSkinId === spec.id ? "active" : ""}" data-preview-default-skin="${escapeHtml(spec.id)}">
-          <div class="conquest-flip-inner">
-            <div class="conquest-flip-front skin-portrait-card ${state.selectedDefaultSkinId === spec.id ? "active" : ""}">
-              <div class="conquest-banner-flag" aria-hidden="true">
-                <span class="conquest-banner-title">${escapeHtml(modelLabel)}</span>
-                <span class="conquest-banner-meta">Official</span>
-              </div>
-              <div class="skin-portrait-stage">
-                <img class="skin-portrait-img" src="${spec.portrait}" alt="${escapeHtml(spec.name)}" />
-              </div>
-              <div class="skin-portrait-name" title="${escapeHtml(spec.name)}">${escapeHtml(spec.name)}</div>
-              <div class="skin-portrait-actions">
-                <button type="button" class="btn btn-secondary btn-sm" style="flex: 1;" data-equip-default-skin="${escapeHtml(spec.id)}">${escapeHtml(t(state.lang, "skinEquipBtn"))}</button>
-                <button type="button" class="btn btn-ghost btn-sm conquest-flip-btn" data-flip-card title="${escapeHtml(tr("btnFlipCard", "Flip Card"))}">↻ ${escapeHtml(tr("flipBtnLabel", "Flip"))}</button>
-              </div>
-            </div>
-
-            <div class="conquest-flip-back skin-portrait-card">
-              <div class="conquest-flip-back-head">
-                <strong>${escapeHtml(spec.name)}</strong>
-                <button type="button" class="btn btn-ghost btn-sm conquest-flip-btn" data-flip-card title="${escapeHtml(tr("btnFlipBack", "Flip Back"))}">↺ ${escapeHtml(tr("flipBackLabel", "Front"))}</button>
-              </div>
-              <div class="conquest-flip-stats">
-                <div class="conquest-flip-stat"><span>Model</span><strong>${escapeHtml(modelLabel)}</strong></div>
-                <div class="conquest-flip-stat"><span>Source</span><strong>Mojang Default</strong></div>
-                <div class="conquest-flip-stat"><span>Cape</span><strong>${escapeHtml(capeLabel)}</strong></div>
-              </div>
-              <div class="conquest-flip-actions skin-portrait-actions">
-                <button type="button" class="btn btn-primary btn-sm" style="width: 100%;" data-equip-default-skin="${escapeHtml(spec.id)}">${escapeHtml(t(state.lang, "skinEquipBtn"))}</button>
-              </div>
-            </div>
+        <div class="wardrobe-card ${isPrev ? "is-preview" : ""}" role="button" tabindex="0" data-preview-default-skin="${escapeHtml(spec.id)}">
+          <div class="wardrobe-card-thumb">
+            <img src="${spec.portrait}" alt="${escapeHtml(spec.name)}" />
           </div>
-        </article>`;
+          <div class="wardrobe-card-name" title="${escapeHtml(spec.name)}">${escapeHtml(spec.name)}</div>
+          <div class="wardrobe-card-meta">
+            <span class="wardrobe-pill-tag ${isPrev ? "is-preview" : ""}">${isPrev ? "Preview" : "Official"}</span>
+          </div>
+        </div>`;
     })
     .join("");
 }
@@ -6495,7 +6715,7 @@ async function boot() {
     }
 
     const prevSkin = e.target.closest("[data-preview-skin]");
-    if (prevSkin) {
+    if (prevSkin && !e.target.closest("[data-del-skin]")) {
       const id = prevSkin.getAttribute("data-preview-skin");
       state.selectedSkinId = id;
       state.selectedDefaultSkinId = null;
@@ -6510,6 +6730,8 @@ async function boot() {
         await state.skinViewer.loadSkin(dataUrl, {
           model: state.skinVariant === "slim" ? "slim" : "default",
         });
+        applySkinOuterLayer();
+        state.skinLobby?.triggerWave?.(1.3);
       }
       return;
     }
@@ -6528,6 +6750,8 @@ async function boot() {
         await state.skinViewer.loadSkin(spec.src, {
           model: state.skinVariant === "slim" ? "slim" : "default",
         });
+        applySkinOuterLayer();
+        state.skinLobby?.triggerWave?.(1.3);
       }
       return;
     }
@@ -7125,49 +7349,70 @@ async function boot() {
     applySkinOuterLayer();
   }
 
-  el("skin-refresh-btn").addEventListener("click", async () => {
+  el("skin-refresh-btn")?.addEventListener("click", async () => {
     state.selectedSkinId = null;
     state.selectedDefaultSkinId = null;
+    state.pendingCapeId = undefined;
     state.headCache.clear();
     renderAccountUI();
     await invoke("sync_minecraft_launcher_skins", { autoOnce: false }).catch(() => null);
     await initOrRefreshSkinStudio(true);
   });
 
+  for (const tabBtn of document.querySelectorAll("[data-wardrobe-tab]")) {
+    tabBtn.addEventListener("click", () => setWardrobeTab(tabBtn.getAttribute("data-wardrobe-tab"), true));
+  }
 
-
-  el("skin-back-cape-btn").addEventListener("click", async () => {
-    state.capeBackMode = "cape";
-    state.skinViewerFacingBack = true;
-    updateCapeBackModeButtons();
-    applySkinViewerFacing();
-    const activeCape = state.msaCapes.find((c) => c.id === state.activeCapeId);
-    if (activeCape?.dataUrl) await loadCapeSafely(activeCape.dataUrl);
+  el("wardrobe-cape-switch")?.addEventListener("click", async () => {
+    const cur = getEffectiveCapeId();
+    if (cur) {
+      await previewMsaCape("");
+    } else {
+      const fallback = state.lastEnabledCapeId || state.msaCapes[0]?.id || "";
+      if (fallback) await previewMsaCape(fallback);
+    }
   });
 
-  el("skin-back-elytra-btn").addEventListener("click", async () => {
-    state.capeBackMode = "elytra";
-    state.skinViewerFacingBack = true;
-    updateCapeBackModeButtons();
-    applySkinViewerFacing();
-    const activeCape = state.msaCapes.find((c) => c.id === state.activeCapeId);
-    if (activeCape?.dataUrl) await loadCapeSafely(activeCape.dataUrl);
+  el("wardrobe-elytra-switch")?.addEventListener("click", async () => {
+    state.capeBackMode = state.capeBackMode === "elytra" ? "cape" : "elytra";
+    syncWardrobeHeaderAndSave();
+    state.skinLobby?.moveToPreset?.("capes");
+    const effId = getEffectiveCapeId();
+    const chosen = state.msaCapes.find((c) => c.id === effId);
+    if (chosen?.dataUrl) await loadCapeSafely(chosen.dataUrl);
+  });
+
+  el("wardrobe-save-btn")?.addEventListener("click", () => saveWardrobePending());
+  el("wardrobe-reset-btn")?.addEventListener("click", () => resetWardrobePending());
+  el("wardrobe-reset-cam-btn")?.addEventListener("click", () => {
+    state.skinLobby?.moveToPreset?.(state.wardrobeTab || "skins");
+  });
+
+  el("skin-lookup-input")?.addEventListener("input", (e) => {
+    state.skinSearchQuery = e.target.value || "";
+    renderSkinLibrary();
+    renderDefaultSkinGrid();
+  });
+  el("wardrobe-cape-search")?.addEventListener("input", (e) => {
+    state.capeSearchQuery = e.target.value || "";
+    const active = state.accounts.find((a) => a.active);
+    renderCapesSection(state.msaCapes, state.activeCapeId, null, active?.kind === "msa");
   });
 
   for (const b of document.querySelectorAll(".skin-anim-btn")) {
     b.addEventListener("click", () => applySkinAnimation(b.getAttribute("data-anim")));
   }
-  el("skin-variant-classic").addEventListener("click", async () => {
+  el("skin-variant-classic")?.addEventListener("click", async () => {
     state.skinVariant = "classic";
     updateSkinVariantButtons();
     await reloadSkinViewerModel("default");
   });
-  el("skin-variant-slim").addEventListener("click", async () => {
+  el("skin-variant-slim")?.addEventListener("click", async () => {
     state.skinVariant = "slim";
     updateSkinVariantButtons();
     await reloadSkinViewerModel("slim");
   });
-  el("skin-outer-layer-chk").addEventListener("change", (e) => {
+  el("skin-outer-layer-chk")?.addEventListener("change", (e) => {
     const show = e.target.checked;
     const sk = state.skinViewer?.playerObject?.skin;
     if (sk) {
@@ -7177,7 +7422,7 @@ async function boot() {
     }
   });
 
-  el("skin-upload-btn").addEventListener("click", async () => {
+  el("skin-upload-btn")?.addEventListener("click", async () => {
     try {
       const added = await invoke("pick_and_import_skin", { variant: state.skinVariant });
       if (added) {
@@ -7187,28 +7432,37 @@ async function boot() {
         await renderSkinLibrary();
         updateWardrobeActiveCards();
         const dataUrl = await getCachedSkinDataUrl(added.id);
-        if (state.skinViewer) await state.skinViewer.loadSkin(dataUrl, { model: added.variant === "slim" ? "slim" : "default" });
+        if (state.skinViewer) {
+          await state.skinViewer.loadSkin(dataUrl, { model: added.variant === "slim" ? "slim" : "default" });
+          applySkinOuterLayer();
+          state.skinLobby?.triggerWave?.(1.4);
+        }
         showToast(`Imported skin: ${added.name}`, "ok");
       }
     } catch (err) {
       showToast(err, "err");
     }
   });
-  el("skin-lookup-form").addEventListener("submit", async (e) => {
+  el("skin-lookup-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
+    const rawUser = (el("skin-lookup-input")?.value || "").trim();
+    if (!rawUser) return;
     try {
-      const added = await invoke("lookup_skin_by_username", {
-        username: el("skin-lookup-input").value,
-      });
+      const added = await invoke("lookup_skin_by_username", { username: rawUser });
       state.selectedSkinId = added.id;
       state.selectedDefaultSkinId = null;
       state.skinVariant = added.variant || state.skinVariant;
+      state.skinSearchQuery = "";
       updateSkinVariantButtons();
       el("skin-lookup-input").value = "";
       state.skins = await invoke("list_skins");
       await Promise.all([renderSkinLibrary(), renderDefaultSkinGrid()]);
       const dataUrl = await getCachedSkinDataUrl(added.id);
-      if (state.skinViewer) await state.skinViewer.loadSkin(dataUrl, { model: added.variant === "slim" ? "slim" : "default" });
+      if (state.skinViewer) {
+        await state.skinViewer.loadSkin(dataUrl, { model: added.variant === "slim" ? "slim" : "default" });
+        applySkinOuterLayer();
+        state.skinLobby?.triggerWave?.(1.4);
+      }
       showToast(`Fetched skin of ${added.name}`, "ok");
     } catch (err) {
       showToast(err, "err");

@@ -643,80 +643,139 @@
           <div id="proj-tab-discussions" class="card hidden"><div id="proj-discussions-wrap"></div></div>
         </section>
 
-        <!-- View 6: Skin Studio -->
+        <!-- View 6: 3D Voxel Lobby Wardrobe -->
         <section id="view-skins" class="hidden">
-          <div class="view-head">
-            <div>
-              <h1 data-i18n="skinTitle">Skin Studio</h1>
-              <p class="subtext" data-i18n="skinSub">Inspect skins in real time 3D, switch Classic or Slim arm models, upload skins and sync to your account.</p>
-            </div>
-            <div class="actions-row">
-              <button type="button" id="skin-refresh-btn" class="btn btn-secondary btn-sm" data-i18n="skinRefreshBtn">Refresh</button>
-            </div>
-          </div>
+          <div id="skin-3d-stage" class="wardrobe-stage">
+            <canvas id="skin-3d-canvas" class="wardrobe-canvas"></canvas>
 
-          <div class="skin-wardrobe-layout">
-            <div class="skin-wardrobe-main">
-              <div class="card">
-                <form id="skin-lookup-form" style="display: flex; gap: 10px; align-items: center;">
-                  <div class="search-input-wrap" style="flex: 1;">
-                    <svg class="search-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-                    <input id="skin-lookup-input" type="text" class="input search-input-pad" placeholder="Minecraft username..." />
+            <!-- Floating Dark Frosted-Glass Left Wardrobe Drawer -->
+            <aside class="wardrobe-drawer" aria-label="Wardrobe">
+              <div class="wardrobe-head">
+                <div style="min-width: 0;">
+                  <h1 class="wardrobe-title" data-i18n="skinTitle">Wardrobe</h1>
+                  <p id="wardrobe-account-sub" class="wardrobe-sub">Skins and Official Capes</p>
+                </div>
+                <button type="button" id="skin-refresh-btn" class="wardrobe-icon-btn" title="Refresh account skins and capes" aria-label="Refresh">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><polyline points="21 3 21 8 16 8"/></svg>
+                </button>
+              </div>
+
+              <!-- Quick Switches: Official Cape & Elytra -->
+              <div class="wardrobe-switches">
+                <div class="wardrobe-sw-box">
+                  <div class="wardrobe-sw-text">
+                    <strong>Official Cape</strong>
+                    <span id="wardrobe-cape-sub">None</span>
                   </div>
-                  <button type="submit" class="btn btn-secondary" data-i18n="skinLookupBtn">Fetch Player</button>
-                </form>
-              </div>
-
-              <div class="card">
-                <h3 style="margin: 0 0 12px;" data-i18n="skinSavedTitle">Saved Skins</h3>
-                <div id="skin-library-grid" class="skin-vault-grid">
-                  <button type="button" id="skin-upload-btn" class="skin-upload-tile">
-                    <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                    <span data-i18n="skinUploadTileLabel">Upload Skin</span>
+                  <button type="button" id="wardrobe-cape-switch" class="wardrobe-pill-sw" role="switch" aria-checked="false" aria-label="Toggle Official Cape">
+                    <i></i>
                   </button>
-                  <div id="skin-saved-items" style="display: contents;"></div>
+                </div>
+                <div class="wardrobe-sw-box">
+                  <div class="wardrobe-sw-text">
+                    <strong>Elytra View</strong>
+                    <span id="wardrobe-elytra-sub">Cape</span>
+                  </div>
+                  <button type="button" id="wardrobe-elytra-switch" class="wardrobe-pill-sw" role="switch" aria-checked="false" aria-label="Toggle Elytra Preview">
+                    <i></i>
+                  </button>
                 </div>
               </div>
 
-              <div id="skin-capes-card" class="card">
-                <div class="section-bar" style="margin-bottom: 12px;">
-                  <h3 data-i18n="skinCapesTitle">Minecraft Capes</h3>
-                  <span id="skin-capes-count" class="badge">0</span>
-                </div>
-                <p id="skin-capes-note" class="subtext hidden" style="margin: 0 0 10px;"></p>
-                <div id="skin-capes-grid" class="cape-vault-grid"></div>
+              <!-- Segmented 2-Tab Bar -->
+              <div class="wardrobe-tabs" role="tablist" aria-label="Wardrobe categories">
+                <button type="button" class="wardrobe-tab active" role="tab" aria-selected="true" data-wardrobe-tab="skins">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="7" r="4"/><path d="M5 21v-2a7 7 0 0 1 14 0v2"/></svg>
+                  <span>Skins</span>
+                </button>
+                <button type="button" class="wardrobe-tab" role="tab" aria-selected="false" data-wardrobe-tab="capes">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h12l2 18-8-3-8 3 2-18z"/></svg>
+                  <span>Capes</span>
+                  <span id="skin-capes-count" class="wardrobe-tab-cnt">0</span>
+                </button>
               </div>
 
-              <div class="card">
-                <div class="section-bar" style="margin-bottom: 12px;">
-                  <h3 data-i18n="skinDefaultTitle">Default Skins</h3>
-                  <span class="badge">9</span>
-                </div>
-                <div id="skin-default-grid" class="skin-vault-grid"></div>
+              <!-- Non-Destructive Live Preview Notice -->
+              <div id="wardrobe-preview-bar" class="wardrobe-preview-bar hidden" role="status">
+                <span id="wardrobe-preview-text">Previewing changes</span>
+                <button type="button" id="wardrobe-reset-btn" class="wardrobe-reset-link">Reset</button>
               </div>
-            </div>
 
-            <aside class="skin-stage-card">
-              <canvas id="skin-3d-canvas" width="290" height="340"></canvas>
-              <div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 6px;">
-                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn active" data-anim="idle" data-i18n="animIdle">Idle</button>
-                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="walk" data-i18n="animWalk">Walk</button>
-                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="run" data-i18n="animRun">Run</button>
-                <button type="button" class="btn btn-secondary btn-sm skin-anim-btn" data-anim="pause" data-i18n="animPause">Pause</button>
+              <!-- Panel 1: Skins -->
+              <div id="wardrobe-panel-skins" class="wardrobe-panel">
+                <form id="skin-lookup-form" class="wardrobe-search-row">
+                  <div class="wardrobe-search-wrap">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                    <input id="skin-lookup-input" type="text" class="wardrobe-search-input" placeholder="Search or fetch username..." autocomplete="off" spellcheck="false" />
+                  </div>
+                  <button type="submit" class="wardrobe-fetch-btn">Fetch</button>
+                </form>
+
+                <div class="wardrobe-tools-row">
+                  <button type="button" id="skin-upload-btn" class="wardrobe-tool-btn">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                    <span>Upload</span>
+                  </button>
+                  <div class="wardrobe-seg-mini" role="group" aria-label="Arm model">
+                    <button type="button" id="skin-variant-classic" class="wardrobe-mini-btn active" data-i18n="skinVariantClassic">Classic</button>
+                    <button type="button" id="skin-variant-slim" class="wardrobe-mini-btn" data-i18n="skinVariantSlim">Slim</button>
+                  </div>
+                  <label class="wardrobe-chk-pill" title="Show Outer Layer">
+                    <input type="checkbox" id="skin-outer-layer-chk" checked />
+                    <span>Outer</span>
+                  </label>
+                </div>
+
+                <div class="wardrobe-scroll">
+                  <div class="wardrobe-sec-head">
+                    <span data-i18n="skinSavedTitle">Saved Skins</span>
+                    <em id="wardrobe-saved-count">0</em>
+                  </div>
+                  <div id="skin-saved-items" class="wardrobe-grid"></div>
+
+                  <div class="wardrobe-sec-head" style="margin-top: 14px;">
+                    <span data-i18n="skinDefaultTitle">Default Skins</span>
+                    <em>9</em>
+                  </div>
+                  <div id="skin-default-grid" class="wardrobe-grid"></div>
+                </div>
               </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;">
-                <button type="button" id="skin-back-cape-btn" class="btn btn-primary btn-sm" data-i18n="skinModeCape">Cape</button>
-                <button type="button" id="skin-back-elytra-btn" class="btn btn-secondary btn-sm" data-i18n="skinModeElytra">Elytra</button>
+
+              <!-- Panel 2: Official Capes -->
+              <div id="wardrobe-panel-capes" class="wardrobe-panel hidden">
+                <div class="wardrobe-search-row">
+                  <div class="wardrobe-search-wrap" style="flex: 1;">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+                    <input id="wardrobe-cape-search" type="text" class="wardrobe-search-input" placeholder="Search official capes..." autocomplete="off" spellcheck="false" />
+                  </div>
+                </div>
+
+                <p id="skin-capes-note" class="wardrobe-note hidden"></p>
+
+                <div class="wardrobe-scroll">
+                  <div id="skin-capes-grid" class="wardrobe-grid"></div>
+                </div>
               </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; width: 100%;">
-                <button type="button" id="skin-variant-classic" class="btn btn-primary btn-sm" data-i18n="skinVariantClassic">Classic</button>
-                <button type="button" id="skin-variant-slim" class="btn btn-secondary btn-sm" data-i18n="skinVariantSlim">Slim</button>
+
+              <!-- Sticky Footer with Explicit Save -->
+              <div class="wardrobe-footer">
+                <span id="wardrobe-footer-count" class="wardrobe-footer-count">0 Skins</span>
+                <button type="button" id="wardrobe-save-btn" class="wardrobe-save-btn" disabled>Save</button>
               </div>
-              <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px;">
-                <input type="checkbox" id="skin-outer-layer-chk" checked />
-                <span data-i18n="chkOuterLayer">Show Outer Layer</span>
-              </label>
             </aside>
+
+            <!-- Floating Right-Bottom Pose Bar & 360° Hint -->
+            <div class="wardrobe-stage-hud">
+              <div class="wardrobe-pose-bar" role="group" aria-label="Character animation">
+                <button type="button" class="wardrobe-pose-btn skin-anim-btn active" data-anim="idle">Idle</button>
+                <button type="button" class="wardrobe-pose-btn skin-anim-btn" data-anim="walk">Walk</button>
+                <button type="button" class="wardrobe-pose-btn skin-anim-btn" data-anim="run">Run</button>
+                <button type="button" class="wardrobe-pose-btn skin-anim-btn" data-anim="wave">Wave</button>
+                <span class="wardrobe-pose-sep" aria-hidden="true"></span>
+                <button type="button" id="wardrobe-reset-cam-btn" class="wardrobe-pose-btn" title="Reset camera angle">Reset</button>
+              </div>
+              <div class="wardrobe-orbit-hint">Drag left or right on the 3D preview to rotate 360°</div>
+            </div>
           </div>
         </section>
 
@@ -1535,6 +1594,7 @@
   <div id="toast-stack" class="toast-stack"></div>
 
   <script src="vendor/skinview3d.bundle.js"></script>
+  <script src="skin_lobby3d.js"></script>
   <script src="ux_elements.js"></script>
   <script type="module" src="app.js"></script>
 </body>

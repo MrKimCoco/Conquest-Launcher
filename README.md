@@ -19,9 +19,9 @@ Prebuilt binaries for every desktop platform are published on the [GitHub Releas
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows 7 SP1 to Windows 11 x64 | `ConquestLauncher-3.2.3.exe` and `-setup.exe` | Single unified binary verified for Windows 7 through Windows 11 |
-| macOS Apple Silicon and Intel | `ConquestLauncher-3.2.3-macos-universal.dmg` | Universal binary bundle |
-| Linux x64 | `ConquestLauncher-3.2.3-linux-x64.AppImage` and `.deb` | Portable AppImage and Debian package |
+| Windows 7 SP1 to Windows 11 x64 | `ConquestLauncher-3.2.4.exe` and `-setup.exe` | Single unified binary verified for Windows 7 through Windows 11 |
+| macOS Apple Silicon and Intel | `ConquestLauncher-3.2.4-macos-universal.dmg` | Universal binary bundle |
+| Linux x64 | `ConquestLauncher-3.2.4-linux-x64.AppImage` and `.deb` | Portable AppImage and Debian package |
 
 ## Features
 
@@ -35,6 +35,7 @@ Prebuilt binaries for every desktop platform are published on the [GitHub Releas
   - Direct **Recent Worlds** launch straight into saved worlds from the Play view.
   - **Minecraft Patch Notes** drill-down treemap with cover artwork.
   - Auto-hiding bottom navigation dock that springs upward on hover.
+- **3D Voxel Lobby Wardrobe:** Full-bleed real-time 3D snowy night cabin clearing with falling snow, warm glowing lanterns, floating player nametag, smooth camera zoom on Capes, 360 degree rotation, non-destructive live preview and explicit Save for Minecraft skins and official capes.
 - **Built-in Utilities:**
   - Single-window embedded browser with quick bookmarks and safe exit controls.
   - Integrated Spotify music drawer and compact titlebar mini player.
@@ -79,5 +80,5 @@ A single unified `ConquestLauncher-<version>.exe` and `-setup.exe` supports **Wi
 ```powershell
 rustup toolchain install nightly-2026-12-17 --component rust-src
 ./scripts/build-win7.ps1 -NightlyToolchain nightly-2026-12-17
-python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.3.exe --verbose
+python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.4.exe --verbose
 ```
