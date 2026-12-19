@@ -78,30 +78,99 @@ html, body {
   user-select: none;
 }
 
-/* Crisp Architectural Obsidian + Crimson Stage Backdrop (0% CPU) */
-body::before {
-  content: "";
-  position: fixed;
+/* Crisp Architectural Obsidian + Crimson Stage Backdrop (GPU-isolated, zero :root recalc) */
+.conquest-grid-layer {
+  position: absolute;
   inset: -24px;
   pointer-events: none;
-  z-index: 0;
+  contain: strict;
   background-image:
     radial-gradient(ellipse 64% 38% at 14% 0%, rgba(220, 38, 38, 0.16), transparent 70%),
     radial-gradient(ellipse 46% 30% at 88% 100%, rgba(255, 255, 255, 0.035), transparent 72%),
     linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px),
     linear-gradient(90deg, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
   background-size: 100% 100%, 100% 100%, 56px 56px, 56px 56px;
-  transform: translate3d(var(--bg-px-x, 0px), var(--bg-px-y, 0px), 0);
   will-change: transform;
+  transform: translate3d(0, 0, 0);
 }
 @supports (color: color-mix(in srgb, #000 50%, #fff)) {
-  body::before {
+  .conquest-grid-layer {
     background-image:
       radial-gradient(ellipse 64% 38% at 14% 0%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
       radial-gradient(ellipse 46% 30% at 88% 100%, rgba(255, 255, 255, 0.035), transparent 72%),
       linear-gradient(rgba(255, 255, 255, 0.024) 1px, transparent 1px),
       linear-gradient(90deg, rgba(255, 255, 255, 0.024) 1px, transparent 1px);
   }
+}
+
+/* GPU-composited ASCII atmospheric glow layers (replaces per-frame Canvas createRadialGradient) */
+.conquest-ascii-glow {
+  position: absolute;
+  left: 50%;
+  bottom: -24%;
+  width: 78vw;
+  height: 52vh;
+  z-index: 1;
+  mix-blend-mode: screen;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  will-change: transform, opacity;
+  border-radius: 50%;
+  transition: opacity 280ms ease;
+}
+body.bg-ascii-active .conquest-ascii-glow {
+  opacity: 1;
+  visibility: visible;
+}
+body.bg-ascii-prism .conquest-ascii-glow-a {
+  background: radial-gradient(circle, rgba(59, 130, 246, 0.34), rgba(37, 99, 235, 0.12) 45%, transparent 72%);
+  animation: asciiGlowDriftA 14s ease-in-out infinite alternate;
+}
+body.bg-ascii-prism .conquest-ascii-glow-b {
+  width: 62vw;
+  height: 44vh;
+  bottom: -18%;
+  background: radial-gradient(circle, rgba(96, 165, 250, 0.22), rgba(99, 102, 241, 0.08) 48%, transparent 74%);
+  animation: asciiGlowDriftB 18s ease-in-out infinite alternate;
+}
+body.bg-ascii-crimson .conquest-ascii-glow-a {
+  background: radial-gradient(circle, rgba(239, 68, 68, 0.36), rgba(185, 28, 28, 0.13) 45%, transparent 72%);
+  animation: asciiGlowDriftA 14s ease-in-out infinite alternate;
+}
+body.bg-ascii-crimson .conquest-ascii-glow-b {
+  width: 62vw;
+  height: 44vh;
+  bottom: -18%;
+  background: radial-gradient(circle, rgba(251, 113, 133, 0.22), rgba(153, 27, 27, 0.08) 48%, transparent 74%);
+  animation: asciiGlowDriftB 18s ease-in-out infinite alternate;
+}
+body.bg-paused .conquest-ascii-glow {
+  animation-play-state: paused;
+}
+@keyframes asciiGlowDriftA {
+  from { transform: translate3d(-68%, 0, 0); }
+  to { transform: translate3d(-32%, -4%, 0); }
+}
+@keyframes asciiGlowDriftB {
+  from { transform: translate3d(-24%, 0, 0); }
+  to { transform: translate3d(-74%, -5%, 0); }
+}
+.conquest-ascii-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 1;
+  contain: strict;
+}
+body.has-custom-bg .conquest-grid-layer {
+  opacity: 0.2;
+}
+body.bg-ascii-active .conquest-grid-layer {
+  opacity: 0;
+  visibility: hidden;
 }
 
 /* Custom Image / Animated GIF + GPU Mouse Parallax Layer */
@@ -111,6 +180,7 @@ body::before {
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
+  contain: strict;
 }
 .conquest-bg-media {
   position: absolute;
@@ -120,7 +190,7 @@ body::before {
   object-fit: cover;
   object-position: center;
   image-rendering: auto;
-  transform: translate3d(var(--bg-px-x, 0px), var(--bg-px-y, 0px), 0) scale(var(--bg-px-scale, 1));
+  transform: translate3d(0, 0, 0) scale(1.04);
   filter: blur(var(--bg-blur-px, 0px));
   will-change: transform;
   transition: filter 220ms ease, opacity 320ms ease;
@@ -135,24 +205,43 @@ body::before {
   background: radial-gradient(circle at 50% 25%, rgba(7, 8, 13, 0.25), rgba(7, 8, 13, 0.85));
   transition: opacity 260ms ease;
 }
-body.has-custom-bg::before {
-  opacity: 0.22;
-}
 body.has-custom-bg .conquest-bg-scrim {
   opacity: var(--bg-dim-alpha, 0.56);
+}
+body.bg-ascii-active .conquest-bg-scrim {
+  opacity: calc(var(--bg-dim-alpha, 0.56) * 0.45);
 }
 body.has-custom-bg .card,
 body.has-custom-bg .play-deck-face,
 body.has-custom-bg .mh-card,
 body.has-custom-bg .instance-card,
 body.has-custom-bg .friend-card {
-  background: rgba(14, 15, 22, 0.78);
-  backdrop-filter: blur(14px) saturate(1.12);
+  background: rgba(14, 15, 22, 0.86);
+  backdrop-filter: blur(10px) saturate(1.08);
 }
 body.has-custom-bg .app-titlebar,
 body.has-custom-bg .command-dock {
-  background: rgba(11, 12, 18, 0.82);
-  backdrop-filter: blur(16px) saturate(1.15);
+  background: rgba(11, 12, 18, 0.90);
+  backdrop-filter: blur(12px) saturate(1.08);
+}
+/* Disable costly live GPU readback blur while ASCII canvas is animating */
+body.bg-ascii-active .card,
+body.bg-ascii-active .play-deck-face,
+body.bg-ascii-active .mh-card,
+body.bg-ascii-active .instance-card,
+body.bg-ascii-active .friend-card,
+body.bg-ascii-active .app-titlebar,
+body.bg-ascii-active .command-dock,
+body.bg-ascii-active .launcher-update-card,
+body.bg-ascii-active .play-rail-node:hover,
+body.bg-ascii-active .brand-search-dropdown {
+  backdrop-filter: none;
+  background: rgba(11, 12, 16, 0.90);
+}
+@media (prefers-reduced-motion: reduce) {
+  .conquest-ascii-glow {
+    animation: none !important;
+  }
 }
 body.has-custom-bg .play-greeting-title,
 body.has-custom-bg .play-greeting-sub,

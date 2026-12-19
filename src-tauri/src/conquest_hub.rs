@@ -85,16 +85,11 @@ pub fn detect_launcher_platform(
 
 pub fn detect_launcher_platform_for_os(
     os: &str,
-    win_build: Option<u32>,
-    is_win7_target: bool,
+    _win_build: Option<u32>,
+    _is_win7_target: bool,
     appimage_env: Option<&str>,
     exe_path: Option<&Path>,
 ) -> &'static str {
-    if os == "windows"
-        && (is_win7_target || crate::system::is_legacy_windows_build(win_build))
-    {
-        return "windows-win7";
-    }
     detect_launcher_platform(os, appimage_env, exe_path)
 }
 
@@ -500,11 +495,11 @@ mod tests {
 
         assert_eq!(
             detect_launcher_platform_for_os("windows", Some(7601), false, None, None),
-            "windows-win7"
+            "windows-x64"
         );
         assert_eq!(
             detect_launcher_platform_for_os("windows", Some(26100), true, None, None),
-            "windows-win7"
+            "windows-x64"
         );
         assert_eq!(
             detect_launcher_platform_for_os("windows", Some(19045), false, None, None),

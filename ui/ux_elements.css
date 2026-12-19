@@ -1,0 +1,859 @@
+/* Conquest Launcher v3.2.2 — Lucian Labs 16 UX/UI Elements (Crimson / Obsidian / White)
+ * Chromium 109 (Windows 7 WebView2) Safe: zero light/dark CSS function calls, every color-mix() guarded by @supports.
+ */
+
+:root {
+  --ux-bg: #101118;
+  --ux-bg-2: #171822;
+  --ux-bg-3: #222331;
+  --ux-line: rgba(255, 255, 255, 0.09);
+  --ux-line-strong: rgba(255, 255, 255, 0.18);
+  --ux-ink: #f4f4f6;
+  --ux-ink-2: rgba(244, 244, 246, 0.72);
+  --ux-ink-3: rgba(244, 244, 246, 0.48);
+  --ux-crimson: #dc2626;
+  --ux-crimson-soft: rgba(220, 38, 38, 0.16);
+  --ux-emerald: #22c55e;
+  --ux-amber: #f59e0b;
+  --ux-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ux-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+/* =========================================================
+ * #152 Drill-Down Treemap (Replaces #play-command-deck front)
+ * ========================================================= */
+.tm-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 214px;
+  z-index: 2;
+}
+.tm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 30px;
+}
+.tm-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ux-ink-2);
+}
+.tm-crumb-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ux-ink-2);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 160ms var(--ux-ease), color 160ms var(--ux-ease);
+}
+.tm-crumb-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.tm-crumb-btn.is-current {
+  color: #fff;
+  font-weight: 700;
+  cursor: default;
+}
+.tm-crumb-btn.is-current:hover {
+  background: transparent;
+}
+.tm-crumb-sep {
+  color: var(--ux-ink-3);
+  font-size: 11px;
+  padding: 0 2px;
+}
+.tm-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.tm-total {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--ux-ink-2);
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--ux-line);
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+.tm-corner-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--ux-line);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--ux-ink-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 160ms var(--ux-ease), color 160ms var(--ux-ease), border-color 160ms var(--ux-ease);
+}
+.tm-corner-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: var(--ux-line-strong);
+  color: #fff;
+}
+.tm-board {
+  position: relative;
+  flex: 1;
+  min-height: 158px;
+  display: flex;
+  gap: 8px;
+  animation: tmFadeSlide 220ms var(--ux-ease) both;
+}
+.tm-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  min-width: 58px;
+  padding: 13px 13px 12px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #fff;
+  text-align: left;
+  overflow: hidden;
+  cursor: pointer;
+  transition: transform 220ms var(--ux-spring), border-color 180ms var(--ux-ease), filter 180ms var(--ux-ease), box-shadow 200ms var(--ux-ease);
+  user-select: none;
+}
+.tm-tile:hover {
+  transform: translateY(-2px);
+  border-color: rgba(255, 255, 255, 0.28);
+  filter: brightness(1.08);
+  box-shadow: 0 10px 24px -10px rgba(0, 0, 0, 0.72);
+}
+.tm-tile:active {
+  transform: scale(0.985);
+}
+.tm-tile.tm-tone-crimson { background: linear-gradient(155deg, #991b1b, #450a0a); }
+.tm-tile.tm-tone-ruby    { background: linear-gradient(155deg, #b91c1c, #3b0f14); }
+.tm-tile.tm-tone-slate   { background: linear-gradient(155deg, #3f4859, #1b202b); }
+.tm-tile.tm-tone-steel   { background: linear-gradient(155deg, #525d73, #232938); }
+.tm-tile.tm-tone-ash     { background: linear-gradient(155deg, #646a7a, #272b36); }
+.tm-tile.tm-tone-emerald { background: linear-gradient(155deg, #16a34a, #0b3d20); border-color: rgba(34, 197, 94, 0.45); }
+.tm-tile.tm-tone-launch  {
+  background: linear-gradient(160deg, #dc2626 0%, #7f1d1d 100%);
+  border-color: rgba(248, 113, 113, 0.48);
+}
+.tm-tile-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tm-tile-meta {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+.tm-tile-sub {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.62);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.tm-tile-hold-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 3px;
+  width: 0;
+  background: #22c55e;
+  pointer-events: none;
+}
+.tm-tile.is-holding .tm-tile-hold-bar {
+  transition: width var(--tm-hold-ms, 1200ms) linear;
+  width: 100%;
+}
+.tm-empty {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 12px;
+  border: 1px dashed var(--ux-line-strong);
+  color: var(--ux-ink-3);
+  font-size: 12.5px;
+}
+@keyframes tmFadeSlide {
+  from { opacity: 0; transform: translateY(5px) scale(0.99); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* =========================================================
+ * #097 Donut That Re-Splits
+ * ========================================================= */
+.pt-donut-seg {
+  transition: stroke-dasharray 440ms var(--ux-ease), stroke-dashoffset 440ms var(--ux-ease), opacity 220ms var(--ux-ease), stroke-width 200ms var(--ux-ease);
+  cursor: pointer;
+}
+.pt-legend-item {
+  cursor: pointer;
+  transition: opacity 200ms var(--ux-ease), transform 200ms var(--ux-ease), border-color 180ms var(--ux-ease);
+}
+.pt-legend-item.is-excluded {
+  opacity: 0.36;
+  text-decoration: line-through;
+}
+
+/* =========================================================
+ * #435 Toast Notifications (Countdown Bar + Slide-in)
+ * ========================================================= */
+.toast {
+  position: relative;
+  overflow: hidden;
+  border-radius: 14px !important;
+  animation: uxToastIn 320ms var(--ux-spring) both !important;
+}
+.toast-progress-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.toast-progress-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: left center;
+  background: var(--ux-emerald);
+  animation: uxToastTimer var(--toast-ms, 4400ms) linear forwards;
+}
+.toast.err .toast-progress-fill {
+  background: var(--ux-crimson);
+}
+.toast:hover .toast-progress-fill {
+  animation-play-state: paused;
+}
+@keyframes uxToastIn {
+  from { opacity: 0; transform: translateY(14px) scale(0.96); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes uxToastTimer {
+  from { transform: scaleX(1); }
+  to   { transform: scaleX(0); }
+}
+
+/* =========================================================
+ * #429 Search Autocomplete Hint & Active Row
+ * ========================================================= */
+.brand-search-kbd {
+  font-family: "JetBrains Mono", Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--ux-ink-3);
+  padding: 2px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--ux-line);
+  background: rgba(255, 255, 255, 0.05);
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+.gs-item {
+  transition: background-color 140ms var(--ux-ease), transform 140ms var(--ux-ease);
+}
+.gs-item.is-selected,
+.gs-item:hover {
+  transform: translateX(2px);
+}
+
+/* =========================================================
+ * #408 Account Menu Spring Popover
+ * ========================================================= */
+.account-popover:not(.hidden) {
+  transform-origin: top right;
+  animation: uxMenuPop 220ms var(--ux-spring) both;
+}
+@keyframes uxMenuPop {
+  from { opacity: 0; transform: translateY(-6px) scale(0.94); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* =========================================================
+ * #402 + #401 Sign-In Buttons (Microsoft + Offline)
+ * ========================================================= */
+.account-submit-btn {
+  position: relative;
+  overflow: hidden;
+  transition: transform 180ms var(--ux-spring), background-color 220ms var(--ux-ease), box-shadow 220ms var(--ux-ease);
+}
+.account-submit-btn::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, 0.16) 50%, transparent 72%);
+  transform: translateX(-110%);
+  pointer-events: none;
+}
+.account-submit-btn:hover::after {
+  transform: translateX(110%);
+  transition: transform 560ms var(--ux-ease);
+}
+.account-submit-btn:active {
+  transform: scale(0.98);
+}
+
+/* =========================================================
+ * #438 Loading to Done Morph Button
+ * ========================================================= */
+.ux-morph-btn.is-loading {
+  pointer-events: none;
+  opacity: 0.92;
+}
+.ux-morph-btn.is-done {
+  background: #16a34a !important;
+  border-color: rgba(34, 197, 94, 0.7) !important;
+  color: #fff !important;
+}
+.ux-spin {
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  border: 2px solid rgba(255, 255, 255, 0.34);
+  border-top-color: #fff;
+  border-radius: 50%;
+  animation: uxSpin 640ms linear infinite;
+  vertical-align: middle;
+  margin-right: 6px;
+}
+@keyframes uxSpin {
+  to { transform: rotate(360deg); }
+}
+
+/* =========================================================
+ * #308 Grid-to-List Morph (Profiles + Workshop)
+ * ========================================================= */
+.instances-list-view {
+  display: flex !important;
+  flex-direction: column;
+  gap: 10px;
+}
+.instances-list-view .instance-flip-card {
+  height: auto;
+  min-height: 78px;
+}
+.instances-list-view .conquest-flip-front {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+}
+
+/* =========================================================
+ * #449 Fixed 7-Slot Pagination Capsule
+ * ========================================================= */
+.pagination-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px;
+  border-radius: 14px;
+  background: rgba(18, 19, 28, 0.88);
+  border: 1px solid var(--ux-line);
+  margin: 10px auto;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: nowrap;
+}
+.pagination-bar:empty {
+  display: none;
+}
+.pagination-page,
+.pagination-btn {
+  min-width: 34px;
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 9px;
+  font-variant-numeric: tabular-nums;
+  transition: background-color 180ms var(--ux-ease), color 180ms var(--ux-ease), transform 180ms var(--ux-spring);
+}
+.pagination-page.active {
+  background: #f4f4f6 !important;
+  color: #0b0c10 !important;
+  border-color: #f4f4f6 !important;
+  font-weight: 700;
+}
+.pagination-info {
+  margin-left: 8px;
+  padding-right: 4px;
+  font-size: 11.5px;
+  color: var(--ux-ink-3);
+  white-space: nowrap;
+}
+
+/* =========================================================
+ * #442 Fly-to-Downloads Bézier Arc
+ * ========================================================= */
+.ux-fly-orb {
+  position: fixed;
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  border-radius: 50%;
+  background: var(--ux-crimson);
+  box-shadow: 0 0 14px rgba(220, 38, 38, 0.9);
+  z-index: 9999;
+  pointer-events: none;
+}
+.downloads-trigger-btn.ux-cart-bounce {
+  animation: uxCartBounce 420ms var(--ux-spring);
+}
+@keyframes uxCartBounce {
+  0%   { transform: scale(1); }
+  35%  { transform: scale(1.22); }
+  68%  { transform: scale(0.94); }
+  100% { transform: scale(1); }
+}
+
+/* =========================================================
+ * #012 Bookmark Ribbon Pin Pop
+ * ========================================================= */
+.ux-bookmark-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ux-ink-3);
+  cursor: pointer;
+  transition: color 180ms var(--ux-ease), background-color 180ms var(--ux-ease), transform 220ms var(--ux-spring);
+}
+.ux-bookmark-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+.ux-bookmark-btn.is-pinned {
+  color: #fb923c;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+.ux-bookmark-btn.is-burst svg {
+  animation: uxBookmarkPop 420ms var(--ux-spring);
+}
+.ux-bookmark-ring {
+  position: absolute;
+  inset: -2px;
+  border-radius: 10px;
+  box-shadow: 0 0 0 2px #f59e0b;
+  opacity: 0;
+  pointer-events: none;
+}
+.ux-bookmark-btn.is-burst .ux-bookmark-ring {
+  animation: uxBookmarkRing 520ms var(--ux-ease);
+}
+@keyframes uxBookmarkPop {
+  0%   { transform: scale(1); }
+  35%  { transform: scale(0.75) translateY(3px); }
+  65%  { transform: scale(1.22) translateY(-2px); }
+  100% { transform: scale(1); }
+}
+@keyframes uxBookmarkRing {
+  from { opacity: 0.9; transform: scale(0.85); }
+  to   { opacity: 0; transform: scale(1.45); }
+}
+
+/* =========================================================
+ * #475 Morphing + New Popover
+ * ========================================================= */
+.ux-new-pop-wrap {
+  position: relative;
+  width: 112px;
+  height: 32px;
+  flex-shrink: 0;
+}
+.ux-new-shell {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 112px;
+  height: 32px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #181924;
+  border: 1px solid var(--ux-line-strong);
+  box-shadow: 0 8px 22px -10px rgba(0, 0, 0, 0.72);
+  z-index: 45;
+  transition: width 360ms var(--ux-spring), height 380ms var(--ux-spring), border-radius 300ms var(--ux-ease);
+}
+.ux-new-shell.is-open {
+  width: 214px;
+  height: 192px;
+  border-radius: 16px;
+  background: #14151f;
+  border-color: rgba(220, 38, 38, 0.45);
+  box-shadow: 0 22px 46px -14px rgba(0, 0, 0, 0.85);
+}
+.ux-new-trigger {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 32px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+}
+.ux-new-shell.is-open .ux-new-trigger {
+  justify-content: space-between;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--ux-line);
+}
+.ux-new-menu {
+  padding: 38px 8px 8px;
+  display: grid;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 180ms var(--ux-ease);
+}
+.ux-new-shell.is-open .ux-new-menu {
+  opacity: 1;
+  pointer-events: auto;
+}
+.ux-new-item {
+  width: 100%;
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 0;
+  background: transparent;
+  color: var(--ux-ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: background-color 140ms var(--ux-ease);
+}
+.ux-new-item:hover {
+  background: rgba(220, 38, 38, 0.16);
+}
+
+/* =========================================================
+ * Balanced 3-Card Row (#094 Sky, #379 Flame, #386 Badges)
+ * ========================================================= */
+.ux-insights-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+@media (max-width: 980px) {
+  .ux-insights-row {
+    grid-template-columns: 1fr;
+  }
+}
+.ux-card {
+  position: relative;
+  border-radius: 18px;
+  border: 1px solid var(--ux-line);
+  background: rgba(16, 17, 24, 0.88);
+  padding: 16px;
+  overflow: hidden;
+  min-height: 214px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+/* #094 Offline 24h Minecraft Day/Night Sky Scrubber */
+.ux-sky-card {
+  color: #f8fafc;
+  transition: background 320ms ease;
+}
+.ux-sky-stage {
+  position: relative;
+  height: 92px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  margin: 8px 0 10px;
+}
+.ux-sky-body {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  border-radius: 50%;
+  transition: left 120ms linear, top 120ms linear, background-color 220ms ease, box-shadow 220ms ease;
+}
+.ux-sky-stars {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(1.5px 1.5px at 14% 24%, #fff, transparent),
+    radial-gradient(1.5px 1.5px at 32% 16%, #fff, transparent),
+    radial-gradient(1px 1px at 56% 28%, #fff, transparent),
+    radial-gradient(1.5px 1.5px at 78% 18%, #fff, transparent),
+    radial-gradient(1px 1px at 88% 44%, #fff, transparent),
+    radial-gradient(1px 1px at 24% 52%, #fff, transparent);
+  transition: opacity 260ms ease;
+}
+.ux-sky-cloud {
+  position: absolute;
+  bottom: 14px;
+  width: 58px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.24);
+  animation: uxCloudDrift 22s linear infinite alternate;
+}
+.ux-sky-cloud.c2 {
+  width: 44px;
+  height: 12px;
+  bottom: 34px;
+  left: 55%;
+  animation-duration: 28s;
+}
+@keyframes uxCloudDrift {
+  from { transform: translateX(-8px); }
+  to   { transform: translateX(36px); }
+}
+.ux-sky-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ux-sky-head strong {
+  font-size: 16px;
+  font-weight: 800;
+}
+.ux-sky-head span {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.78);
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+.ux-sky-range {
+  width: 100%;
+  accent-color: #dc2626;
+  cursor: pointer;
+}
+.ux-sky-marks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: rgba(255, 255, 255, 0.58);
+  margin-top: 2px;
+}
+
+/* #379 Growing Streak Flame */
+.ux-streak-card {
+  background: radial-gradient(90% 70% at 50% 24%, rgba(153, 27, 27, 0.42), rgba(16, 17, 24, 0.94) 76%);
+  align-items: center;
+  text-align: center;
+}
+.ux-flame-wrap {
+  width: 68px;
+  height: 80px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform-origin: 50% 90%;
+  animation: uxFlameBob 2.8s ease-in-out infinite;
+}
+@keyframes uxFlameBob {
+  0%, 100% { transform: scaleY(1) skewX(0deg); }
+  50%      { transform: scaleY(1.06) skewX(-2deg); }
+}
+.ux-streak-num {
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1;
+  color: #fff;
+}
+.ux-streak-sub {
+  font-size: 11.5px;
+  color: rgba(255, 237, 213, 0.76);
+  margin-top: 2px;
+}
+.ux-streak-days {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.ux-streak-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px dashed rgba(255, 255, 255, 0.24);
+  color: var(--ux-ink-3);
+}
+.ux-streak-dot.is-lit {
+  border-style: solid;
+  border-color: rgba(249, 115, 22, 0.85);
+  background: linear-gradient(155deg, #ef4444, #f97316);
+  color: #fff;
+  box-shadow: 0 0 12px rgba(239, 68, 68, 0.45);
+}
+
+/* #386 Glowing Unlockable Badges (3D Flip) */
+.ux-badges-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.ux-badges-head strong {
+  font-size: 14px;
+  font-weight: 700;
+}
+.ux-badges-count {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ux-ink-2);
+  font-family: "JetBrains Mono", Consolas, monospace;
+}
+.ux-badges-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1;
+}
+.ux-badge-tile {
+  perspective: 600px;
+  min-height: 70px;
+  cursor: pointer;
+}
+.ux-badge-inner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-height: 70px;
+  transform-style: preserve-3d;
+  transition: transform 420ms var(--ux-spring);
+}
+.ux-badge-tile.is-flipped .ux-badge-inner,
+.ux-badge-tile:hover .ux-badge-inner {
+  transform: rotateY(180deg);
+}
+.ux-badge-face {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  border: 1px solid var(--ux-line);
+  background: rgba(255, 255, 255, 0.04);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px;
+  backface-visibility: hidden;
+  text-align: center;
+}
+.ux-badge-face.is-back {
+  transform: rotateY(180deg);
+  background: #1c1d28;
+  font-size: 10px;
+  color: var(--ux-ink-2);
+  line-height: 1.25;
+}
+.ux-badge-tile.is-earned .ux-badge-face.is-front {
+  border-color: rgba(220, 38, 38, 0.55);
+  background: linear-gradient(155deg, rgba(220, 38, 38, 0.24), rgba(20, 21, 30, 0.92));
+  box-shadow: 0 0 18px -6px rgba(220, 38, 38, 0.65);
+}
+.ux-badge-tile.is-locked .ux-badge-face.is-front {
+  opacity: 0.58;
+}
+.ux-badge-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.15;
+}
+.ux-badge-prog {
+  width: 78%;
+  height: 3px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+.ux-badge-prog > i {
+  display: block;
+  height: 100%;
+  background: var(--ux-crimson);
+}
+
+/* Horizon Win7 Fallback Banner Modal */
+.ux-hw7-card {
+  max-width: 480px;
+  display: grid;
+  gap: 12px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tm-board,
+  .toast,
+  .toast-progress-fill,
+  .ux-sky-cloud,
+  .ux-flame-wrap,
+  .ux-spin,
+  .ux-bookmark-btn.is-burst svg,
+  .ux-bookmark-btn.is-burst .ux-bookmark-ring,
+  .downloads-trigger-btn.ux-cart-bounce,
+  .account-popover:not(.hidden) {
+    animation: none !important;
+  }
+  .ux-badge-inner,
+  .ux-new-shell,
+  .tm-tile {
+    transition: none !important;
+  }
+}
+
+@supports (color: color-mix(in srgb, #000 50%, #fff)) {
+  .tm-tile.tm-tone-launch {
+    background: linear-gradient(160deg, var(--accent, #dc2626) 0%, color-mix(in srgb, var(--accent, #dc2626) 45%, #000) 100%);
+  }
+}

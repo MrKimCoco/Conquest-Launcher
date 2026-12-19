@@ -46,15 +46,16 @@ npx tauri build
 
 Built artifacts are emitted to `src-tauri/target/release/conquest-launcher.exe` and `src-tauri/target/release/bundle/nsis/`.
 
-## Windows 7 SP1 x64 Legacy Support
+## Windows Compatibility
 
-Windows 7 SP1 users should download the dedicated **`ConquestLauncher-<version>-win7.exe`** release binary (built with Rust `x86_64-win7-windows-msvc`, static CRT, `ole32.dll` COM bindings, and `YY-Thunks` for zero Windows 8+/10+/UCRT imports).
+A single unified **`ConquestLauncher-<version>.exe`** (and `-setup.exe`) supports **Windows 7 SP1, Windows 8, Windows 10, and Windows 11 (x64)** — built with Rust `x86_64-win7-windows-msvc`, static CRT, `ole32.dll` COM bindings, and `YY-Thunks` so zero Windows 8+/10+/UCRT imports are required. `src-tauri/Cargo.toml` and `Cargo.lock` remain compatible with Rust stable for easy rollback.
 
-- **WebView2 Runtime Requirement:** Windows 7 SP1 requires **Microsoft Edge WebView2 Runtime v109 (`109.0.1518.140`)** — the final WebView2 release supporting Windows 7. Microsoft's standard online WebView2 installer does not run on Windows 7. Either install the offline **WebView2 Evergreen Standalone Installer v109 (x64)** or extract the **WebView2 Fixed Version Runtime v109 (x64)** into a `WebView2` folder next to `ConquestLauncher-<version>-win7.exe` (or set `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`).
-- **Local Win7 Legacy Build & PE Import Verification:**
+- **WebView2 Runtime Requirement:** Windows 10 and 11 include WebView2. Windows 7 SP1 requires **Microsoft Edge WebView2 Runtime v109 (`109.0.1518.140`)**, the final release supporting Windows 7. Install the offline **WebView2 Evergreen Standalone Installer v109 (x64)** or extract the **WebView2 Fixed Version Runtime v109 (x64)** into a `WebView2` folder next to `ConquestLauncher-<version>.exe` (or set `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER`).
+- **Horizon Rust on Windows 7:** On Windows 7 and 8, Conquest Launcher checks `MrKimCoco/horizon-win7` for a compatible Windows 7 build first. When only upstream Windows 10+ builds are available, it prevents cryptic `ProcessPrng` loader errors and guides users to `VxKex-NEXT` or standard Minecraft Java profiles with G1GC.
+- **Local Unified Windows Build and PE Import Verification:**
 
 ```powershell
-rustup toolchain install nightly --component rust-src
-./scripts/build-win7.ps1
-python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.1-win7.exe --verbose
+rustup toolchain install nightly-2026-12-17 --component rust-src
+./scripts/build-win7.ps1 -NightlyToolchain nightly-2026-12-17
+python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.2.exe --verbose
 ```

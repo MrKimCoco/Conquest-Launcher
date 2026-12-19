@@ -9,10 +9,14 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" />
   <link rel="stylesheet" href="theme.css" />
+  <link rel="stylesheet" href="ux_elements.css" />
 </head>
 <body data-theme="dark">
-  <!-- Custom Wallpaper / Animated GIF + Obsidian-Prism ASCII Matrix + Dynamic Parallax Stage -->
+  <!-- Custom Wallpaper / Animated GIF + Optimized Obsidian-Prism ASCII Matrix + GPU Parallax Stage -->
   <div id="conquest-bg-stage" class="conquest-bg-stage" aria-hidden="true">
+    <div id="conquest-grid-layer" class="conquest-grid-layer"></div>
+    <div class="conquest-ascii-glow conquest-ascii-glow-a"></div>
+    <div class="conquest-ascii-glow conquest-ascii-glow-b"></div>
     <img id="conquest-bg-media" class="conquest-bg-media hidden" alt="" decoding="async" />
     <canvas id="conquest-ascii-canvas" class="conquest-ascii-canvas hidden"></canvas>
     <div class="conquest-bg-scrim"></div>
@@ -1099,33 +1103,6 @@
                     <em class="bg-preset-badge bg-preset-badge-live">LIVE</em>
                     <span>ASCII Crimson</span>
                   </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-forest-rain.jpg">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-forest-rain.jpg" alt="Forest Rain" />
-                    <span>Forest Rain</span>
-                  </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-forest-rain.gif">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-forest-rain.gif" alt="Forest Rain Live" />
-                    <em class="bg-preset-badge">GIF</em>
-                    <span>Forest Rain</span>
-                  </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-dark-fern.png">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-dark-fern.png" alt="Dark Fern" />
-                    <span>Dark Fern</span>
-                  </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-dark-fern.gif">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-dark-fern.gif" alt="Dark Fern Live" />
-                    <em class="bg-preset-badge">GIF</em>
-                    <span>Dark Fern</span>
-                  </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-sakura-path.png">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-sakura-path.png" alt="Sakura Path" />
-                    <span>Sakura Path</span>
-                  </button>
-                  <button type="button" class="bg-preset-card" data-bg-preset="preset:cq-sakura-path.gif">
-                    <img class="bg-preset-thumb" src="assets/wallpapers/cq-sakura-path.gif" alt="Sakura Path Live" />
-                    <em class="bg-preset-badge">GIF</em>
-                    <span>Sakura Path</span>
-                  </button>
                 </div>
               </div>
               <div class="bg-sliders-grid">
@@ -1553,6 +1530,7 @@
   <div id="toast-stack" class="toast-stack"></div>
 
   <script src="vendor/skinview3d.bundle.js"></script>
+  <script src="ux_elements.js"></script>
   <script type="module" src="app.js"></script>
 </body>
 </html>

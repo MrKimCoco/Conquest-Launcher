@@ -226,8 +226,10 @@ function showToast(message, kind = "ok") {
   if (!stack) return;
   const text = String(message ?? "").trim() || "Done";
   const isErr = kind === "err";
+  const ttlMs = isErr ? 9500 : 4400;
   const node = document.createElement("div");
   node.className = `toast ${isErr ? "err" : "ok"}`;
+  node.style.setProperty("--toast-ms", `${ttlMs}ms`);
   node.innerHTML = `
     <div class="toast-top-row">
       <span class="toast-kind-label">${isErr ? "Error" : "Notice"}</span>
@@ -236,7 +238,8 @@ function showToast(message, kind = "ok") {
         <button type="button" class="toast-action-btn" data-toast-close aria-label="Close">✕</button>
       </div>
     </div>
-    <div class="toast-msg">${escapeHtml(text)}</div>`;
+    <div class="toast-msg">${escapeHtml(text)}</div>
+    <div class="toast-progress-track" aria-hidden="true"><div class="toast-progress-fill"></div></div>`;
   stack.appendChild(node);
 
   let timer = null;
@@ -248,7 +251,7 @@ function showToast(message, kind = "ok") {
   };
   const armTimer = () => {
     clearTimeout(timer);
-    timer = setTimeout(dismiss, isErr ? 9500 : 4400);
+    timer = setTimeout(dismiss, ttlMs);
   };
   node.addEventListener("mouseenter", () => clearTimeout(timer));
   node.addEventListener("mouseleave", armTimer);
@@ -470,44 +473,81 @@ function previewAppearanceFromModal() {
 const BUILTIN_BG_PRESETS = {
   "preset:ascii-prism": { kind: "ascii", palette: "prism", title: "ASCII Prism", isGif: false },
   "preset:ascii-crimson": { kind: "ascii", palette: "crimson", title: "ASCII Crimson", isGif: false },
-  "preset:cq-forest-rain.jpg": { src: "assets/wallpapers/cq-forest-rain.jpg", title: "Forest Rain", isGif: false },
-  "preset:cq-forest-rain.gif": { src: "assets/wallpapers/cq-forest-rain.gif", title: "Forest Rain Animated", isGif: true },
-  "preset:cq-dark-fern.png": { src: "assets/wallpapers/cq-dark-fern.png", title: "Dark Fern", isGif: false },
-  "preset:cq-dark-fern.gif": { src: "assets/wallpapers/cq-dark-fern.gif", title: "Dark Fern Animated", isGif: true },
-  "preset:cq-sakura-path.png": { src: "assets/wallpapers/cq-sakura-path.png", title: "Sakura Path", isGif: false },
-  "preset:cq-sakura-path.gif": { src: "assets/wallpapers/cq-sakura-path.gif", title: "Sakura Path Animated", isGif: true },
 };
 
 // =========================================================
-// Obsidian-Prism Animated ASCII Matrix Background Engine
+// Low-CPU Obsidian-Prism ASCII Matrix Background Engine
 // =========================================================
+
+const ASCII_CELL_W = 14;
+const ASCII_CELL_H = 18;
+const ASCII_FRAME_MS = 52; // ~19 FPS ambient motion
+const ASCII_PALETTE_BUCKETS = {
+  prism: [
+    "rgba(148,163,194,0.10)",
+    "rgba(148,163,194,0.16)",
+    "rgba(148,163,194,0.22)",
+    "rgba(88,128,196,0.28)",
+    "rgba(96,144,220,0.36)",
+    "rgba(104,160,240,0.44)",
+    "rgba(116,174,250,0.52)",
+    "rgba(128,184,255,0.60)",
+    "rgba(150,198,255,0.70)",
+    "rgba(176,214,255,0.78)",
+    "rgba(202,228,255,0.86)",
+    "rgba(232,243,255,0.94)",
+  ],
+  crimson: [
+    "rgba(176,148,158,0.10)",
+    "rgba(176,148,158,0.16)",
+    "rgba(176,148,158,0.22)",
+    "rgba(164,58,68,0.28)",
+    "rgba(188,64,74,0.36)",
+    "rgba(212,72,82,0.44)",
+    "rgba(230,82,88,0.52)",
+    "rgba(239,96,96,0.60)",
+    "rgba(244,126,126,0.70)",
+    "rgba(248,158,158,0.78)",
+    "rgba(252,192,192,0.86)",
+    "rgba(255,228,228,0.94)",
+  ],
+};
 
 const asciiBgState = {
   raf: 0,
   palette: null,
   paused: false,
+  windowFocused: true,
   lastFrameTs: 0,
   cols: 0,
   rows: 0,
   chars: [],
-  seeds: [],
+  seeds: new Float32Array(0),
+  crestY: new Float32Array(0),
+  baseLift: new Float32Array(0),
+  buckets: Array.from({ length: 12 }, () => []),
+  ctx: null,
   mouseX: 0.5,
   mouseY: 0.82,
   boundResize: false,
+  reducedMotion: Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches),
 };
 
 const ASCII_GLYPHS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
 function resizeAsciiMatrixGrid(canvas) {
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const w = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth));
   const h = Math.max(240, Math.round(canvas.clientHeight || window.innerHeight));
-  canvas.width = Math.round(w * dpr);
-  canvas.height = Math.round(h * dpr);
-  const cellW = 10;
-  const cellH = 14;
-  const cols = Math.ceil(w / cellW) + 1;
-  const rows = Math.ceil(h / cellH) + 1;
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { alpha: false });
+  if (ctx) {
+    ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
+    ctx.textBaseline = "top";
+    asciiBgState.ctx = ctx;
+  }
+  const cols = Math.ceil(w / ASCII_CELL_W) + 1;
+  const rows = Math.ceil(h / ASCII_CELL_H) + 1;
   const total = cols * rows;
   if (total !== asciiBgState.chars.length) {
     const chars = new Array(total);
@@ -519,9 +559,17 @@ function resizeAsciiMatrixGrid(canvas) {
     asciiBgState.chars = chars;
     asciiBgState.seeds = seeds;
   }
+  asciiBgState.crestY = new Float32Array(cols);
+  const baseLift = new Float32Array(rows);
+  const rDenom = Math.max(1, rows - 1);
+  for (let r = 0; r < rows; r++) {
+    const ny = r / rDenom;
+    baseLift[r] = Math.pow(Math.max(0, (ny - 0.48) / 0.52), 1.85) * 0.85;
+  }
+  asciiBgState.baseLift = baseLift;
   asciiBgState.cols = cols;
   asciiBgState.rows = rows;
-  return { w, h, dpr, cellW, cellH };
+  return { w, h };
 }
 
 function drawAsciiMatrixFrame(ts) {
@@ -529,138 +577,108 @@ function drawAsciiMatrixFrame(ts) {
     asciiBgState.raf = 0;
     return;
   }
-  asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
-  if (asciiBgState.paused || document.hidden) return;
-  if (ts - asciiBgState.lastFrameTs < 36) return;
+  if (!asciiBgState.reducedMotion) {
+    asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+  } else {
+    asciiBgState.raf = 0;
+  }
+  if (asciiBgState.paused || !asciiBgState.windowFocused || document.hidden) return;
+  if (ts - asciiBgState.lastFrameTs < ASCII_FRAME_MS) return;
   asciiBgState.lastFrameTs = ts;
 
   const canvas = el("conquest-ascii-canvas");
   if (!canvas || canvas.classList.contains("hidden")) return;
-  const ctx = canvas.getContext("2d");
+  const ctx = asciiBgState.ctx || canvas.getContext("2d", { alpha: false });
   if (!ctx) return;
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const w = Math.round(canvas.width / dpr);
-  const h = Math.round(canvas.height / dpr);
+  const w = canvas.width;
+  const h = canvas.height;
   if (w < 100 || h < 100) return;
 
-  const cellW = 10;
-  const cellH = 14;
   const cols = asciiBgState.cols;
   const rows = asciiBgState.rows;
   const chars = asciiBgState.chars;
   const seeds = asciiBgState.seeds;
+  const crestY = asciiBgState.crestY;
+  const baseLift = asciiBgState.baseLift;
+  const buckets = asciiBgState.buckets;
+  const paletteKey = asciiBgState.palette === "crimson" ? "crimson" : "prism";
+  const paletteColors = ASCII_PALETTE_BUCKETS[paletteKey];
   const t = ts * 0.001;
-  const isCrimson = asciiBgState.palette === "crimson";
 
-  ctx.save();
-  ctx.scale(dpr, dpr);
-
-  // 1. Deep Obsidian base
-  ctx.fillStyle = isCrimson ? "#09070a" : "#070910";
+  // Flat solid obsidian base (glows are GPU CSS layers underneath/around canvas)
+  ctx.fillStyle = paletteKey === "crimson" ? "#090609" : "#070910";
   ctx.fillRect(0, 0, w, h);
 
-  // 2. Volumetric bottom caustic glow layers (Obsidian Prism optical waves)
-  const drift1 = (0.5 + 0.24 * Math.sin(t * 0.42)) * w;
-  const drift2 = (0.5 - 0.28 * Math.cos(t * 0.31)) * w;
-  const g1 = ctx.createRadialGradient(drift1, h * 0.96, 12, drift1, h * 0.92, Math.max(w * 0.48, 380));
-  if (isCrimson) {
-    g1.addColorStop(0, "rgba(239, 68, 68, 0.56)");
-    g1.addColorStop(0.42, "rgba(185, 28, 28, 0.22)");
-    g1.addColorStop(1, "rgba(10, 7, 12, 0)");
-  } else {
-    g1.addColorStop(0, "rgba(59, 130, 246, 0.58)");
-    g1.addColorStop(0.42, "rgba(37, 99, 235, 0.24)");
-    g1.addColorStop(1, "rgba(7, 9, 16, 0)");
-  }
-  ctx.fillStyle = g1;
-  ctx.fillRect(0, 0, w, h);
-
-  const g2 = ctx.createRadialGradient(drift2, h * 0.88, 10, drift2, h * 0.86, Math.max(w * 0.38, 300));
-  if (isCrimson) {
-    g2.addColorStop(0, "rgba(251, 113, 133, 0.34)");
-    g2.addColorStop(0.5, "rgba(153, 27, 27, 0.14)");
-    g2.addColorStop(1, "rgba(10, 7, 12, 0)");
-  } else {
-    g2.addColorStop(0, "rgba(96, 165, 250, 0.38)");
-    g2.addColorStop(0.5, "rgba(99, 102, 241, 0.14)");
-    g2.addColorStop(1, "rgba(7, 9, 16, 0)");
-  }
-  ctx.fillStyle = g2;
-  ctx.fillRect(0, 0, w, h);
-
-  // Subtle ambient character mutation (~1.5% cells shimmer per frame)
-  const mutateCount = Math.max(12, (chars.length * 0.014) | 0);
+  // Subtle ambient character mutation (~1% cells per frame)
+  const mutateCount = Math.max(8, (chars.length * 0.01) | 0);
   for (let m = 0; m < mutateCount; m++) {
     const idx = (Math.random() * chars.length) | 0;
     chars[idx] = ASCII_GLYPHS[(Math.random() * ASCII_GLYPHS.length) | 0];
   }
 
-  // 3. Render dense monospace ASCII field lit by smooth multi-harmonic caustic waves
-  ctx.font = '500 11px "JetBrains Mono", Consolas, monospace';
-  ctx.textBaseline = "top";
+  for (let b = 0; b < 12; b++) buckets[b].length = 0;
+
+  const cDenom = Math.max(1, cols - 1);
+  const rDenom = Math.max(1, rows - 1);
+  for (let c = 0; c < cols; c++) {
+    const nx = c / cDenom;
+    crestY[c] =
+      0.74 +
+      0.08 * Math.sin(nx * 6.4 + t * 0.72) +
+      0.045 * Math.cos(nx * 11.2 - t * 0.54) +
+      0.028 * Math.sin(nx * 18.0 + t * 1.15);
+  }
+
   const mx = asciiBgState.mouseX * cols;
   const my = asciiBgState.mouseY * rows;
   const parallaxActive = document.body.classList.contains("bg-parallax-on");
 
   for (let r = 0; r < rows; r++) {
-    const y = r * cellH;
-    const ny = r / Math.max(1, rows - 1);
-    const baseBottomLift = Math.pow(Math.max(0, (ny - 0.48) / 0.52), 1.85);
-
+    const ny = r / rDenom;
+    const bLift = baseLift[r];
+    const rowOff = r * cols;
+    const inMouseY = parallaxActive && Math.abs(r - my) < 16;
+    const dyNorm = inMouseY ? (r - my) / 10 : 0;
+    const dy2 = dyNorm * dyNorm;
     for (let c = 0; c < cols; c++) {
-      const idx = r * cols + c;
-      const nx = c / Math.max(1, cols - 1);
-
-      // Layered prism caustic wave heights
-      const crestY =
-        0.74 +
-        0.08 * Math.sin(nx * 6.4 + t * 0.72) +
-        0.045 * Math.cos(nx * 11.2 - t * 0.54) +
-        0.028 * Math.sin(nx * 18.0 + t * 1.15);
-      const distCrest = Math.abs(ny - crestY);
-      const crestEnergy = Math.exp(-Math.pow(distCrest / 0.11, 2));
-
-      // Subtle drifting specular clouds across upper region
-      const shimmer =
-        0.5 +
-        0.5 * Math.sin(nx * 9.5 - t * 0.45 + Math.cos(ny * 7.2 + t * 0.32)) *
-        Math.cos(ny * 5.8 - nx * 4.1 + seeds[idx] * 0.15);
-
+      const idx = rowOff + c;
+      const d = (ny - crestY[c]) / 0.11;
+      const crestEnergy = Math.abs(d) < 3 ? Math.exp(-d * d) * 0.92 : 0;
+      const shimmer = 0.06 + 0.06 * Math.sin(c * 0.21 + r * 0.14 - t * 0.55 + seeds[idx]);
       let cursorLift = 0;
-      if (parallaxActive) {
-        const dx = (c - mx) / 14;
-        const dy = (r - my) / 10;
-        cursorLift = 0.28 * Math.exp(-(dx * dx + dy * dy));
+      if (inMouseY && Math.abs(c - mx) < 22) {
+        const dxNorm = (c - mx) / 14;
+        cursorLift = 0.28 * Math.exp(-(dxNorm * dxNorm + dy2));
       }
-
-      const energy = Math.min(1, baseBottomLift * 0.85 + crestEnergy * 0.92 + shimmer * 0.12 + cursorLift);
-
-      if (energy > 0.62) {
-        const hot = (energy - 0.62) / 0.38;
-        ctx.fillStyle = isCrimson
-          ? `rgba(${Math.round(239 + 16 * hot)}, ${Math.round(92 + 135 * hot)}, ${Math.round(92 + 135 * hot)}, ${(0.58 + 0.38 * hot).toFixed(2)})`
-          : `rgba(${Math.round(96 + 136 * hot)}, ${Math.round(165 + 78 * hot)}, 255, ${(0.58 + 0.38 * hot).toFixed(2)})`;
-      } else if (energy > 0.24) {
-        const mid = (energy - 0.24) / 0.38;
-        ctx.fillStyle = isCrimson
-          ? `rgba(${Math.round(148 + 86 * mid)}, ${Math.round(52 + 30 * mid)}, ${Math.round(62 + 24 * mid)}, ${(0.24 + 0.34 * mid).toFixed(2)})`
-          : `rgba(${Math.round(78 + 30 * mid)}, ${Math.round(112 + 54 * mid)}, ${Math.round(176 + 74 * mid)}, ${(0.24 + 0.34 * mid).toFixed(2)})`;
-      } else {
-        const alpha = (0.09 + energy * 0.52).toFixed(2);
-        ctx.fillStyle = isCrimson ? `rgba(176, 148, 158, ${alpha})` : `rgba(148, 163, 194, ${alpha})`;
-      }
-
-      ctx.fillText(chars[idx], c * cellW, y);
+      const energy = bLift + crestEnergy + shimmer + cursorLift;
+      const bucketIdx = energy >= 1 ? 11 : energy <= 0 ? 0 : (energy * 11.99) | 0;
+      buckets[bucketIdx].push(idx);
     }
   }
-  ctx.restore();
+
+  // Pass 2: draw grouped by bucket (only 12 fillStyle writes per frame instead of ~15,000)
+  for (let b = 0; b < 12; b++) {
+    const list = buckets[b];
+    if (list.length === 0) continue;
+    ctx.fillStyle = paletteColors[b];
+    for (let i = 0; i < list.length; i++) {
+      const idx = list[i];
+      const r = (idx / cols) | 0;
+      const c = idx - r * cols;
+      ctx.fillText(chars[idx], c * ASCII_CELL_W, r * ASCII_CELL_H);
+    }
+  }
 }
 
 function startAsciiMatrixBg(palette = "prism") {
   const canvas = el("conquest-ascii-canvas");
   if (!canvas) return;
-  asciiBgState.palette = palette === "crimson" ? "crimson" : "prism";
+  const pal = palette === "crimson" ? "crimson" : "prism";
+  asciiBgState.palette = pal;
+  document.body.classList.add("bg-ascii-active");
+  document.body.classList.toggle("bg-ascii-prism", pal === "prism");
+  document.body.classList.toggle("bg-ascii-crimson", pal === "crimson");
   canvas.classList.remove("hidden");
   resizeAsciiMatrixGrid(canvas);
   if (!asciiBgState.boundResize) {
@@ -671,10 +689,20 @@ function startAsciiMatrixBg(palette = "prism") {
         if (c) resizeAsciiMatrixGrid(c);
       }
     });
+    window.addEventListener("blur", () => {
+      asciiBgState.windowFocused = false;
+    });
+    window.addEventListener("focus", () => {
+      asciiBgState.windowFocused = true;
+      if (asciiBgState.palette && !asciiBgState.raf && !asciiBgState.reducedMotion) {
+        asciiBgState.lastFrameTs = 0;
+        asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+      }
+    });
     window.addEventListener(
       "pointermove",
       (ev) => {
-        if (!asciiBgState.palette || asciiBgState.paused) return;
+        if (!asciiBgState.palette || asciiBgState.paused || !asciiBgState.windowFocused) return;
         asciiBgState.mouseX = Math.max(0, Math.min(1, ev.clientX / Math.max(1, window.innerWidth)));
         asciiBgState.mouseY = Math.max(0, Math.min(1, ev.clientY / Math.max(1, window.innerHeight)));
       },
@@ -682,13 +710,16 @@ function startAsciiMatrixBg(palette = "prism") {
     );
   }
   asciiBgState.lastFrameTs = 0;
-  if (!asciiBgState.raf) {
+  if (asciiBgState.reducedMotion) {
+    drawAsciiMatrixFrame(performance.now());
+  } else if (!asciiBgState.raf) {
     asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
   }
 }
 
 function stopAsciiMatrixBg() {
   asciiBgState.palette = null;
+  document.body.classList.remove("bg-ascii-active", "bg-ascii-prism", "bg-ascii-crimson");
   if (asciiBgState.raf) {
     cancelAnimationFrame(asciiBgState.raf);
     asciiBgState.raf = 0;
@@ -941,22 +972,30 @@ function initBgParallax() {
   let curX = 0;
   let curY = 0;
   let rafId = 0;
-  const rootStyle = document.documentElement.style;
+
+  const applyTransform = (x, y) => {
+    const grid = el("conquest-grid-layer");
+    const media = el("conquest-bg-media");
+    const tx = x.toFixed(2);
+    const ty = y.toFixed(2);
+    if (grid) grid.style.transform = `translate3d(${tx}px, ${ty}px, 0)`;
+    if (media && !media.classList.contains("hidden")) {
+      media.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(1.04)`;
+    }
+  };
 
   const tick = () => {
     rafId = 0;
     if (!document.body.classList.contains("bg-parallax-on") || document.body.classList.contains("bg-paused")) {
       curX = 0;
       curY = 0;
-      rootStyle.setProperty("--bg-px-x", "0px");
-      rootStyle.setProperty("--bg-px-y", "0px");
+      applyTransform(0, 0);
       return;
     }
     curX += (targetX - curX) * 0.085;
     curY += (targetY - curY) * 0.085;
-    rootStyle.setProperty("--bg-px-x", `${curX.toFixed(2)}px`);
-    rootStyle.setProperty("--bg-px-y", `${curY.toFixed(2)}px`);
-    if (Math.abs(targetX - curX) > 0.06 || Math.abs(targetY - curY) > 0.06) {
+    applyTransform(curX, curY);
+    if (Math.abs(targetX - curX) > 0.08 || Math.abs(targetY - curY) > 0.08) {
       rafId = requestAnimationFrame(tick);
     }
   };
@@ -964,12 +1003,18 @@ function initBgParallax() {
   window.addEventListener(
     "pointermove",
     (e) => {
-      if (!document.body.classList.contains("bg-parallax-on") || document.body.classList.contains("bg-paused")) return;
+      if (
+        !document.body.classList.contains("bg-parallax-on") ||
+        document.body.classList.contains("bg-paused") ||
+        document.body.classList.contains("bg-ascii-active")
+      ) {
+        return;
+      }
       const w = Math.max(1, window.innerWidth);
       const h = Math.max(1, window.innerHeight);
       const nx = (e.clientX / w - 0.5) * 2;
       const ny = (e.clientY / h - 0.5) * 2;
-      const ampX = document.body.classList.contains("has-custom-bg") ? 22 : 12;
+      const ampX = document.body.classList.contains("has-custom-bg") ? 20 : 12;
       const ampY = document.body.classList.contains("has-custom-bg") ? 14 : 8;
       targetX = -nx * ampX;
       targetY = -ny * ampY;
@@ -1891,46 +1936,11 @@ function renderCommandDeckHeroOnly(forceRebuild = false) {
     <div class="play-deck-flipper ${isEnergizing ? "is-energizing" : ""} ${showBack ? "is-flipped" : ""}">
       <div class="play-deck-face play-deck-front">
         <div class="play-deck-emerald-wave" aria-hidden="true"></div>
-        <div class="play-deck-hero">
-          <div class="play-deck-identity">
-            <img class="play-deck-crest instance-icon" src="${resolveInstanceIconSrc(inst.icon)}" alt="${escapeHtml(inst.name)}" />
-            <div class="play-deck-title-group">
-              <div class="play-deck-eyebrow">
-                <span>${escapeHtml(tr("cmdActiveProfile", "Active Launch Profile"))}</span>
-                ${inst.pinned ? `<span class="pin-badge badge badge-amber">${escapeHtml(tr("badgePinned", "Pinned"))}</span>` : ""}
-                ${horizonUpdate ? `<span class="badge badge-crimson badge-pulse">Nightly Update</span>` : ""}
-              </div>
-              <h1 class="play-deck-name" title="${escapeHtml(inst.name)}">${escapeHtml(inst.name)}</h1>
-              <div class="play-deck-badges instance-meta">
-                <span class="badge badge-crimson">${escapeHtml(inst.mcVersion)}</span>
-                ${isHorizon ? `<span class="badge badge-horizon">Horizon Rust</span>` : renderLoaderBadgeHtml(inst.loader, inst.loaderVersion || "")}
-              </div>
-            </div>
-          </div>
-
-          <div class="play-deck-actions">
-            ${
-              isBusy
-                ? `<button type="button" class="btn btn-emerald play-deck-play-btn" data-deck-flip-back="1">Live Deck</button>`
-                : `<button type="button" class="btn btn-emerald play-deck-play-btn" data-quick-play="${escapeHtml(inst.id)}">▶ ${escapeHtml(tr("btnPlay", "Play"))}</button>`
-            }
-            <button type="button" class="btn btn-secondary btn-sm" data-open-inst="${escapeHtml(inst.id)}" title="${escapeHtml(tr("cmdOpenProfile", "Open Profile"))}">
-              ${escapeHtml(tr("cmdOpenProfile", "Open"))}
-            </button>
-          </div>
-        </div>
-
-        <div class="play-cockpit-specs">
-          <span class="play-spec-chip">${escapeHtml(tr("playDeckLastPlayed", "Last"))}: <strong>${escapeHtml(lastPlayedLabel)}</strong></span>
-          ${
-            isHorizon
-              ? `<span class="play-spec-chip">Build: <strong>${escapeHtml(horizonLabel)}</strong></span>`
-              : `<span class="play-spec-chip">${escapeHtml(tr("tabMods", "Mods"))}: <strong>${escapeHtml(String(counts.mods ?? 0))}</strong></span>`
-          }
-          <span class="play-spec-chip">${escapeHtml(tr("tabWorlds", "Worlds"))}: <strong>${escapeHtml(String(counts.worlds ?? 0))}</strong></span>
-          ${isHorizon ? "" : `<span class="play-spec-chip">RAM: <strong class="mono">${inst.ramMb} MB</strong></span>`}
-          <span class="play-spec-chip" title="${escapeHtml(gpuLabel)}">GPU: <strong>${escapeHtml(gpuLabel)}</strong></span>
-        </div>
+        ${
+          window.ConquestUX?.renderTreemapFrontHtml
+            ? window.ConquestUX.renderTreemapFrontHtml(inst, isBusy, counts, isHorizon, horizonLabel)
+            : `<div class="tm-empty">${escapeHtml(inst.name)}</div>`
+        }
       </div>
 
       <div class="play-deck-face play-deck-back">
@@ -1960,6 +1970,8 @@ function renderCommandDeckHeroOnly(forceRebuild = false) {
         </div>
       </div>
     </div>`;
+  window.ConquestUX?.hydrateTreemapFor?.(inst.id);
+  window.ConquestUX?.bindTreemapEvents?.();
 }
 
 const RAIL_SLOT_PITCH = 72; // 64px height + 8px gap
@@ -2217,6 +2229,8 @@ function renderRadialPlaytimeChart(pt) {
     node.addEventListener("mouseenter", () => setFocusDay(i));
     node.addEventListener("mouseleave", () => setFocusDay(null));
   }
+  window.ConquestUX?.enhancePlaytimeDonut?.(chartEl, days, ringPalette, formatDuration, totalSec, defaultSub);
+  window.ConquestUX?.renderInsightsRow?.();
 }
 
 function renderCommandDeck() {
@@ -2225,6 +2239,7 @@ function renderCommandDeck() {
   renderPlayWorldsStrip();
   renderPlayProfilesRail();
   renderRadialPlaytimeChart(state.playtime);
+  window.ConquestUX?.renderInsightsRow?.();
 
   // Full-Width Mojang Patch Notes Feed
   const newsBox = el("home-news-list");
@@ -2310,6 +2325,10 @@ function renderProfilesLibrary() {
                   </div>
                 </div>
                 <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">
+                  <button type="button" class="ux-bookmark-btn ${inst.pinned ? "is-pinned" : ""}" data-card-pin="${escapeHtml(inst.id)}" title="${inst.pinned ? "Unpin" : "Pin"}" aria-label="${inst.pinned ? "Unpin" : "Pin"}">
+                    <span class="ux-bookmark-ring" aria-hidden="true"></span>
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="${inst.pinned ? "currentColor" : "none"}" stroke="currentColor" stroke-width="2"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"/></svg>
+                  </button>
                   <button type="button" class="btn btn-ghost btn-sm conquest-flip-btn" data-flip-card title="${escapeHtml(tr("btnFlipCard", "Flip Card"))}">↻ ${escapeHtml(tr("flipBtnLabel", "Flip"))}</button>
                   <button type="button" class="btn ${running ? "btn-primary" : "btn-emerald"} btn-icon" data-card-play="${escapeHtml(inst.id)}" title="${running ? t(state.lang, "btnStop") : t(state.lang, "btnPlay")}">
                     ${running ? "■" : "▶"}
@@ -2755,6 +2774,7 @@ function syncBackgroundPauseState() {
     (state.launchingIds && state.launchingIds.size > 0) ||
     Object.values(state.statuses || {}).some((st) => st === "preparing" || st === "running");
   asciiBgState.paused = gameActive;
+  document.body.classList.toggle("bg-paused", gameActive);
   window.ConquestBg?.setPaused?.(false);
   window.ConquestBg?.setLowPower?.(gameActive);
 }
@@ -3273,20 +3293,20 @@ function renderPaginationBar(containerId, currentPage, totalPages, attrName, tot
     container.innerHTML = "";
     return;
   }
+  // Fixed 7-slot capsule (#449) so pagination width stays steady across page changes
   const pages = [];
-  for (let p = 1; p <= totalPages; p++) {
-    if (p === 1 || p === totalPages || (p >= currentPage - 2 && p <= currentPage + 2)) {
-      pages.push(p);
-    } else if (pages[pages.length - 1] !== "...") {
-      pages.push("...");
-    }
+  if (totalPages <= 7) {
+    for (let p = 1; p <= totalPages; p++) pages.push(p);
+  } else if (currentPage <= 4) {
+    pages.push(1, 2, 3, 4, 5, "...", totalPages);
+  } else if (currentPage >= totalPages - 3) {
+    pages.push(1, "...", totalPages - 4, totalPages - 3, totalPages - 2, totalPages - 1, totalPages);
+  } else {
+    pages.push(1, "...", currentPage - 1, currentPage, currentPage + 1, "...", totalPages);
   }
-  const pageInfo = tr("paginationPageOf", `Page ${currentPage} / ${totalPages}`, {
-    page: currentPage,
-    total: totalPages,
-  });
+  const pageInfo = `${currentPage} of ${totalPages}`;
   container.innerHTML =
-    `<button type="button" class="pagination-btn btn btn-secondary btn-sm" ${currentPage <= 1 ? "disabled" : ""} ${attrName}="${currentPage - 1}">${escapeHtml(tr("paginationPrev", "Prev"))}</button>` +
+    `<button type="button" class="pagination-btn btn btn-secondary btn-sm" ${currentPage <= 1 ? "disabled" : ""} ${attrName}="${currentPage - 1}" aria-label="Previous">‹</button>` +
     pages
       .map((p) =>
         p === "..."
@@ -3294,8 +3314,8 @@ function renderPaginationBar(containerId, currentPage, totalPages, attrName, tot
           : `<button type="button" class="pagination-page btn btn-sm ${p === currentPage ? "active btn-primary" : "btn-secondary"}" ${attrName}="${p}">${p}</button>`
       )
       .join("") +
-    `<button type="button" class="pagination-btn btn btn-secondary btn-sm" ${currentPage >= totalPages ? "disabled" : ""} ${attrName}="${currentPage + 1}">${escapeHtml(tr("paginationNext", "Next"))}</button>` +
-    `<span class="pagination-info">${escapeHtml(pageInfo)}${totalItems !== null ? ` (${formatCount(totalItems)})` : ""}</span>`;
+    `<button type="button" class="pagination-btn btn btn-secondary btn-sm" ${currentPage >= totalPages ? "disabled" : ""} ${attrName}="${currentPage + 1}" aria-label="Next">›</button>` +
+    `<span class="pagination-info">${escapeHtml(pageInfo)}${totalItems !== null ? ` · ${formatCount(totalItems)}` : ""}</span>`;
 }
 
 const MOD_THEME_FALLBACK_PALETTE = [
@@ -5300,8 +5320,13 @@ async function triggerPlayInstance(instId) {
     await invoke("launch_instance", { instanceId: instId, taskId });
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
-    if (String(err).toLowerCase().includes("cancelled")) showToast("Launch cancelled", "ok");
-    else showToast(err, "err");
+    if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
+      window.ConquestUX?.showHorizonWin7Notice?.(String(err));
+    } else if (String(err).toLowerCase().includes("cancelled")) {
+      showToast("Launch cancelled", "ok");
+    } else {
+      showToast(err, "err");
+    }
   } finally {
     state.launchingIds.delete(instId);
     clearActiveTask(taskId);
@@ -5363,8 +5388,13 @@ async function triggerQuickPlayInstance(instId, serverOverride = null) {
     showToast(`Quick Play → ${targetServer}`, "ok");
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
-    if (String(err).toLowerCase().includes("cancelled")) showToast("Launch cancelled", "ok");
-    else showToast(err, "err");
+    if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
+      window.ConquestUX?.showHorizonWin7Notice?.(String(err));
+    } else if (String(err).toLowerCase().includes("cancelled")) {
+      showToast("Launch cancelled", "ok");
+    } else {
+      showToast(err, "err");
+    }
   } finally {
     state.launchingIds.delete(instId);
     clearActiveTask(taskId);
@@ -5414,8 +5444,13 @@ async function triggerLaunchWorld(instId, folderName) {
     );
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
-    if (String(err).toLowerCase().includes("cancelled")) showToast("Launch cancelled", "ok");
-    else showToast(err, "err");
+    if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
+      window.ConquestUX?.showHorizonWin7Notice?.(String(err));
+    } else if (String(err).toLowerCase().includes("cancelled")) {
+      showToast("Launch cancelled", "ok");
+    } else {
+      showToast(err, "err");
+    }
   } finally {
     state.launchingIds.delete(instId);
     clearActiveTask(taskId);
@@ -5667,6 +5702,24 @@ async function boot() {
     }
 
     // Context menu action dispatch
+    const cardPinBtn = e.target.closest("[data-card-pin]");
+    if (cardPinBtn) {
+      e.stopPropagation();
+      const pid = cardPinBtn.getAttribute("data-card-pin");
+      const target = state.instances.find((i) => i.id === pid);
+      if (target) {
+        window.ConquestUX?.triggerBookmarkBurst?.(cardPinBtn);
+        try {
+          await invoke("toggle_pin_instance", { instanceId: target.id, pinned: !target.pinned });
+          await reloadCoreState();
+          showToast(target.pinned ? `Unpinned ${target.name}` : `Pinned ${target.name}`, "ok");
+        } catch (err) {
+          showToast(err, "err");
+        }
+      }
+      return;
+    }
+
     const ctxActionBtn = e.target.closest("[data-ctx-action]");
     if (ctxActionBtn) {
       const action = ctxActionBtn.getAttribute("data-ctx-action");
@@ -6539,9 +6592,15 @@ async function boot() {
 
   // Account Auth (Clean Microsoft Account + Offline Account)
   el("btn-msa-webview-login").addEventListener("click", async () => {
+    const btn = el("btn-msa-webview-login");
     el("msa-webview-status").classList.remove("hidden");
+    btn.classList.add("ux-morph-btn");
     try {
-      await invoke("start_msa_webview_login");
+      await window.ConquestUX?.runMorphButton?.(
+        btn,
+        () => invoke("start_msa_webview_login"),
+        { loadingLabel: "Opening Microsoft", doneLabel: "Window open", resetMs: 2200 }
+      );
     } catch (err) {
       el("msa-webview-status").classList.add("hidden");
       showToast(err, "err");
@@ -6917,13 +6976,17 @@ async function boot() {
   });
   el("modhub-view-grid").addEventListener("click", () => {
     state.modhubViewMode = "grid";
-    renderModHubFilterUI();
-    renderModHubHits();
+    window.ConquestUX?.flipMorphContainer?.(el("discover-results"), () => {
+      renderModHubFilterUI();
+      renderModHubHits();
+    });
   });
   el("modhub-view-list").addEventListener("click", () => {
     state.modhubViewMode = "list";
-    renderModHubFilterUI();
-    renderModHubHits();
+    window.ConquestUX?.flipMorphContainer?.(el("discover-results"), () => {
+      renderModHubFilterUI();
+      renderModHubHits();
+    });
   });
   el("modhub-clear-filters").addEventListener("click", () => {
     el("discover-query").value = "";
@@ -7299,21 +7362,32 @@ async function boot() {
     const note = (el("friend-note-input")?.value || "").trim();
     if (!username) return;
     const btn = el("friend-add-submit-btn");
-    if (btn) btn.disabled = true;
     try {
-      const added = await invoke("add_friend", {
-        accountId: active.id,
-        username,
-        note,
-      });
-      if (el("friend-username-input")) el("friend-username-input").value = "";
-      if (el("friend-note-input")) el("friend-note-input").value = "";
-      await refreshFriendsView();
-      showToast(`Added friend ${added?.username || username}!`, "ok");
+      await (window.ConquestUX?.runMorphButton
+        ? window.ConquestUX.runMorphButton(
+            btn,
+            async () => {
+              const added = await invoke("add_friend", {
+                accountId: active.id,
+                username,
+                note,
+              });
+              if (el("friend-username-input")) el("friend-username-input").value = "";
+              if (el("friend-note-input")) el("friend-note-input").value = "";
+              await refreshFriendsView();
+              showToast(`Added friend ${added?.username || username}!`, "ok");
+            },
+            { loadingLabel: "Adding", doneLabel: "Added" }
+          )
+        : (async () => {
+            const added = await invoke("add_friend", { accountId: active.id, username, note });
+            if (el("friend-username-input")) el("friend-username-input").value = "";
+            if (el("friend-note-input")) el("friend-note-input").value = "";
+            await refreshFriendsView();
+            showToast(`Added friend ${added?.username || username}!`, "ok");
+          })());
     } catch (err) {
       showToast(err, "err");
-    } finally {
-      if (btn) btn.disabled = false;
     }
   });
 
@@ -7665,7 +7739,11 @@ async function boot() {
       renderHorizonNightlyPanel();
       showToast("Horizon Rust resources prepared and ready to play", "ok");
     } catch (err) {
-      showToast(err, "err");
+      if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
+        window.ConquestUX?.showHorizonWin7Notice?.(String(err));
+      } else {
+        showToast(err, "err");
+      }
     } finally {
       if (triggerBtn) {
         triggerBtn.disabled = false;
@@ -7674,7 +7752,17 @@ async function boot() {
       }
     }
   }
-  el("horizon-install-btn")?.addEventListener("click", () => installHorizonBuild(null, el("horizon-install-btn")));
+  el("horizon-install-btn")?.addEventListener("click", () => {
+    const btn = el("horizon-install-btn");
+    if (window.ConquestUX?.runMorphButton) {
+      window.ConquestUX.runMorphButton(btn, () => installHorizonBuild(null, btn), {
+        loadingLabel: "Installing",
+        doneLabel: "Ready",
+      }).catch(() => {});
+    } else {
+      installHorizonBuild(null, btn);
+    }
+  });
   el("horizon-update-latest-btn")?.addEventListener("click", () => installHorizonBuild(null, el("horizon-update-latest-btn")));
   el("horizon-prepare-btn")?.addEventListener("click", () => prepareHorizonNow(el("horizon-prepare-btn")));
   el("horizon-settings-prepare-btn")?.addEventListener("click", () => prepareHorizonNow(el("horizon-settings-prepare-btn")));
@@ -7983,7 +8071,17 @@ async function boot() {
   initBgParallax();
 
   // Launcher Auto-Update Controls
-  el("about-check-update-btn")?.addEventListener("click", () => checkLauncherUpdates(false));
+  el("about-check-update-btn")?.addEventListener("click", () => {
+    const btn = el("about-check-update-btn");
+    if (window.ConquestUX?.runMorphButton) {
+      window.ConquestUX.runMorphButton(btn, () => checkLauncherUpdates(false), {
+        loadingLabel: "Checking",
+        doneLabel: "Checked",
+      }).catch(() => {});
+    } else {
+      checkLauncherUpdates(false);
+    }
+  });
   el("about-install-update-btn")?.addEventListener("click", () => installLauncherUpdate(false));
   el("update-card-action-btn")?.addEventListener("click", () => installLauncherUpdate(false));
   el("titlebar-update-btn")?.addEventListener("click", () => openSettingsModal("about"));
@@ -8692,4 +8790,7 @@ function initGlobalBrandSearch() {
   });
 }
 
+window.state = state;
+window.triggerPlayInstance = triggerPlayInstance;
+window.renderCommandDeckHeroOnly = renderCommandDeckHeroOnly;
 document.addEventListener("DOMContentLoaded", boot);

@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-    Builds the Windows 7 SP1 x64 Legacy binary (`ConquestLauncher-<version>-win7.exe`)
+    Builds the unified Windows 7 SP1 through Windows 11 x64 binary (`ConquestLauncher-<version>.exe`)
     and enforces zero Win8+/10+/UCRT imports via `scripts/verify_win7_pe.py`.
 
 .DESCRIPTION
@@ -18,6 +18,7 @@
 param(
     [string]$OutDir = "dist-artifacts",
     [string]$NightlyToolchain = "nightly",
+    [string]$OutputFileName = "",
     [switch]$SkipSmokeTest
 )
 
@@ -160,7 +161,8 @@ if ($LASTEXITCODE -ne 0) {
 # 7. Copy verified versioned artifact
 $OutPath = if ([System.IO.Path]::IsPathRooted($OutDir)) { $OutDir } else { Join-Path $RepoRoot $OutDir }
 New-Item -ItemType Directory -Force -Path $OutPath | Out-Null
-$DestExe = Join-Path $OutPath "ConquestLauncher-$Version-win7.exe"
+$OutName = if ($OutputFileName.Trim()) { $OutputFileName.Trim() } else { "ConquestLauncher-$Version.exe" }
+$DestExe = Join-Path $OutPath $OutName
 Copy-Item -Force $BuiltExe $DestExe
 
 $SizeMb = [math]::Round((Get-Item $DestExe).Length / 1MB, 2)

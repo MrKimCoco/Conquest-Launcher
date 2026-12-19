@@ -43,7 +43,8 @@ use crate::models::{
     CreateInstanceRequest, CustomBgPayload, DownloadProgressEvent, DriveInfo, FriendEntry,
     FriendsListResponse,
     GameLogEvent, GpuAdapterInfo, HardwareInfo, HorizonStatus, ImportPreview, InstallResult,
-    InstalledBrowserInfo, Instance, InstanceStatusEvent, JavaRuntime, LauncherUpdateInfo,
+    InstalledBrowserInfo, Instance, InstanceSizeEntry, InstanceStatusEvent,
+    InstanceStorageBreakdown, JavaRuntime, LauncherUpdateInfo,
     LoaderVersionEntry, McVersionEntry, MinecraftNewsItem, MsaDeviceCodePrompt, PlaytimeSummary,
     ProjectDetail, ProjectDiscussionsResponse, ProjectVersionInfo, QuickPlayUpdatedEvent,
     ScreenshotEntry, SearchHit, SearchResponse, SkinEntry, SklauncherInstancePreview,
@@ -1705,6 +1706,43 @@ async fn get_storage_stats(state: State<'_, AppState>) -> AppResult<StorageStats
     tokio::task::spawn_blocking(move || st.get_storage_stats())
         .await
         .map_err(|e| LauncherError::Other(e.to_string()))
+}
+
+#[tauri::command]
+async fn get_instance_storage_breakdown(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> AppResult<InstanceStorageBreakdown> {
+    let inst = state
+        .storage
+        .get_instance(&instance_id)?
+        .ok_or_else(|| LauncherError::NotFound(format!("Instance not found: {instance_id}")))?;
+    let root = PathBuf::from(&inst.dir_path);
+    let id = inst.id.clone();
+    tokio::task::spawn_blocking(move || crate::storage::build_instance_storage_breakdown(&id, &root))
+        .await
+        .map_err(|e| LauncherError::Other(e.to_string()))
+}
+
+#[tauri::command]
+async fn get_all_instances_sizes(state: State<'_, AppState>) -> AppResult<Vec<InstanceSizeEntry>> {
+    let st = state.storage.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut out = Vec::new();
+        for inst in st.list_instances().unwrap_or_default() {
+            let p = PathBuf::from(&inst.dir_path);
+            let sz = if p.is_dir() { dir_size(&p) } else { 0 };
+            out.push(InstanceSizeEntry {
+                id: inst.id,
+                name: inst.name,
+                size_bytes: sz,
+            });
+        }
+        out.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+        out
+    })
+    .await
+    .map_err(|e| LauncherError::Other(e.to_string()))
 }
 
 #[tauri::command]
@@ -3548,6 +3586,8 @@ pub fn run() {
             fetch_conquest_hub,
             get_playtime_summary,
             get_storage_stats,
+            get_instance_storage_breakdown,
+            get_all_instances_sizes,
             list_storage_drives,
             set_storage_location,
             pick_storage_folder,

@@ -18,39 +18,10 @@ jobs:
         with:
           node-version: 22
           cache: npm
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
-      - run: npm ci
-      - name: Run Rust unit tests
-        working-directory: src-tauri
-        run: cargo test --quiet
-      - name: Build Windows Tauri release
-        run: npx tauri build
-      - name: Prepare versioned Windows artifacts
-        shell: pwsh
-        run: |
-          $ver = (Get-Content package.json | ConvertFrom-Json).version
-          New-Item -ItemType Directory -Force -Path dist-artifacts | Out-Null
-          $exe = Get-ChildItem src-tauri\target\release\*.exe | Where-Object { $_.Name -match 'Conquest.*Launcher\.exe$' } | Select-Object -First 1
-          $setup = Get-ChildItem src-tauri\target\release\bundle\nsis\*-setup.exe | Select-Object -First 1
-          if (-not $exe) { throw "Main Windows exe not found" }
-          Copy-Item -Force $exe.FullName "dist-artifacts/ConquestLauncher-$ver.exe"
-          if ($setup) { Copy-Item -Force $setup.FullName "dist-artifacts/ConquestLauncher-$ver-setup.exe" }
-          Get-ChildItem dist-artifacts
-      - uses: actions/upload-artifact@v4
-        with:
-          name: artifacts-windows
-          path: dist-artifacts/*
-
-  build-windows-win7:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-12-17
@@ -58,17 +29,35 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: win7-nightly-2026-12-17
+          key: win-unified-nightly-2026-12-17
+      - run: npm ci
+      - name: Run Rust unit tests
+        working-directory: src-tauri
+        run: rustup run stable cargo test --locked --quiet
       - name: Verify PE verifier self-test
         run: python scripts/verify_win7_pe.py --self-test
-      - name: Build Windows 7 SP1 x64 Legacy binary and enforce PE import gate
+      - name: Build unified Windows 7-11 x64 binary and enforce PE import gate
         shell: pwsh
         run: |
           ./scripts/build-win7.ps1 -OutDir dist-artifacts -NightlyToolchain nightly-2026-12-17 -SkipSmokeTest
+      - name: Package NSIS installer with verified unified Windows 7-11 binary
+        shell: pwsh
+        run: |
+          $ver = (Get-Content package.json | ConvertFrom-Json).version
+          $verifiedExe = "src-tauri\target\x86_64-win7-windows-msvc\release\conquest-launcher.exe"
+          $namedExe = "src-tauri\target\x86_64-win7-windows-msvc\release\Conquest Launcher.exe"
+          Copy-Item -Force $verifiedExe $namedExe
+          npx tauri bundle --bundles nsis --target x86_64-win7-windows-msvc --no-sign --ci
+          if ($LASTEXITCODE -ne 0) { throw "tauri bundle nsis failed" }
+          python scripts/verify_win7_pe.py $namedExe
+          if ($LASTEXITCODE -ne 0) { throw "Bundled executable failed Win7 PE gate after tauri bundle" }
+          $setup = Get-ChildItem "src-tauri\target\x86_64-win7-windows-msvc\release\bundle\nsis\*-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "NSIS setup installer not found" }
+          Copy-Item -Force $setup.FullName "dist-artifacts/ConquestLauncher-$ver-setup.exe"
           Get-ChildItem dist-artifacts
       - uses: actions/upload-artifact@v4
         with:
-          name: artifacts-windows-win7
+          name: artifacts-windows
           path: dist-artifacts/*
 
   build-macos:
@@ -147,7 +136,7 @@ jobs:
           path: dist-artifacts/*
 
   publish:
-    needs: [build-windows, build-windows-win7, build-macos, build-linux]
+    needs: [build-windows, build-macos, build-linux]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -174,5 +163,5 @@ jobs:
           else
             gh release create "$TAG" release-dist/* \
               --title "Conquest Launcher ${TAG}" \
-              --notes "Cross-platform release for Windows 10/11, Windows 7 SP1 Legacy (requires WebView2 Runtime v109), macOS Universal (Apple Silicon & Intel), and Linux (AppImage & DEB). See SHA256SUMS.txt for checksums."
+              --notes "Unified cross-platform release for Windows 7 SP1 through Windows 11 x64 (Windows 7 requires WebView2 Runtime v109), macOS Universal (Apple Silicon and Intel), and Linux (AppImage and DEB). See SHA256SUMS.txt for checksums."
           fi

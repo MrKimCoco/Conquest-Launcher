@@ -32,9 +32,12 @@ use crate::social::DiscordRpcManager;
 use crate::storage::Storage;
 
 pub const HORIZON_REPO: &str = "horizon-rust/horizon";
+pub const HORIZON_WIN7_REPO: &str = "MrKimCoco/horizon-win7";
+pub const HORIZON_WIN7_ASSET: &str = "horizon-windows-x64-win7.zip";
 pub const HORIZON_SUPPORTED_MC: &str = "26.3";
 pub const HORIZON_REQUIRED_JAVA: u32 = 25;
 const HORIZON_RELEASES_CACHE_KEY: &str = "horizon_releases_list_v5";
+const HORIZON_WIN7_RELEASES_CACHE_KEY: &str = "horizon_releases_win7_list_v1";
 
 #[cfg(windows)]
 pub const HORIZON_PREPARE_EXE: &str = "horizon-prepare.exe";
@@ -238,6 +241,22 @@ pub fn diagnose_horizon_failure(exit_code: Option<i32>, stderr_tail: &str) -> Op
     if exit_code == Some(2) {
         return Some(
             "Horizon rejected a Launch API option. Update to the latest Horizon Rust Nightly build."
+                .into(),
+        );
+    }
+    if exit_code == Some(-1073741511)
+        || lower.contains("processprng")
+        || lower.contains("entry point not found")
+        || lower.contains("0xc0000139")
+    {
+        return Some(
+            "[HORIZON_WIN7_INCOMPAT] This Horizon build calls Windows 10+ APIs (such as ProcessPrng or WaitOnAddress) missing on stock Windows 7 SP1. Install VxKex-NEXT, wait for the MrKimCoco/horizon-win7 compatibility build, or launch a standard Minecraft Java profile (G1GC)."
+                .into(),
+        );
+    }
+    if exit_code == Some(-1073741515) || lower.contains("0xc0000135") {
+        return Some(
+            "[HORIZON_WIN7_INCOMPAT] A required Windows system DLL was not found (0xC0000135). On Windows 7 SP1, install VxKex-NEXT, wait for the MrKimCoco/horizon-win7 build, or launch a standard Minecraft Java profile."
                 .into(),
         );
     }
@@ -680,23 +699,188 @@ fn read_active_tag(storage: &Storage) -> Option<String> {
     None
 }
 
-pub async fn fetch_horizon_releases(
-    client: &reqwest::Client,
-    storage: &Storage,
-    force_refresh: bool,
-) -> AppResult<Vec<HorizonReleaseInfo>> {
-    if !force_refresh {
-        if let Some(cached) =
-            storage.cache_get::<Vec<HorizonReleaseInfo>>(HORIZON_RELEASES_CACHE_KEY)
-        {
-            if !cached.is_empty() {
-                return Ok(cached);
+pub fn select_horizon_release_source(
+    is_legacy_win: bool,
+    has_win7_release: bool,
+) -> (&'static str, &'static str) {
+    if is_legacy_win && has_win7_release {
+        (HORIZON_WIN7_REPO, HORIZON_WIN7_ASSET)
+    } else {
+        (HORIZON_REPO, platform_game_asset_name())
+    }
+}
+
+pub fn pe_has_win8_imports(path: &Path) -> bool {
+    use std::io::{Seek, SeekFrom};
+    const FORBIDDEN_DLLS: &[&str] = &[
+        "bcryptprimitives.dll",
+        "api-ms-win-core-synch-l1-2-0.dll",
+        "combase.dll",
+        "api-ms-win-core-winrt-l1-1-0.dll",
+        "api-ms-win-core-winrt-error-l1-1-0.dll",
+    ];
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let read_at = |file: &mut std::fs::File, offset: u64, buf: &mut [u8]| -> bool {
+        file.seek(SeekFrom::Start(offset)).is_ok() && file.read_exact(buf).is_ok()
+    };
+    let u16_le = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_le = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+
+    let mut dos = [0u8; 0x40];
+    if !read_at(&mut f, 0, &mut dos) || &dos[0..2] != b"MZ" {
+        return false;
+    }
+    let pe_off = u32_le(&dos, 0x3C) as u64;
+    let mut coff = [0u8; 24];
+    if !read_at(&mut f, pe_off, &mut coff) || &coff[0..4] != b"PE\0\0" {
+        return false;
+    }
+    let num_sections = u16_le(&coff, 6) as usize;
+    let opt_size = u16_le(&coff, 20) as usize;
+    if opt_size < 112 || num_sections == 0 || num_sections > 96 {
+        return false;
+    }
+    let mut opt = vec![0u8; opt_size];
+    if !read_at(&mut f, pe_off + 24, &mut opt) {
+        return false;
+    }
+    let magic = u16_le(&opt, 0);
+    let dd_off = match magic {
+        0x20B if opt_size >= 112 => 112, // PE32+
+        0x10B if opt_size >= 96 => 96,   // PE32
+        _ => return false,
+    };
+    let num_rvas = u32_le(&opt, dd_off - 4) as usize;
+    let image_base = if magic == 0x20B {
+        u64::from_le_bytes(opt[24..32].try_into().unwrap_or([0; 8]))
+    } else {
+        u32_le(&opt, 28) as u64
+    };
+    let mut sec_buf = vec![0u8; num_sections * 40];
+    if !read_at(&mut f, pe_off + 24 + opt_size as u64, &mut sec_buf) {
+        return false;
+    }
+    let mut sections: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(num_sections);
+    for i in 0..num_sections {
+        let s = &sec_buf[i * 40..(i + 1) * 40];
+        sections.push((u32_le(s, 8), u32_le(s, 12), u32_le(s, 16), u32_le(s, 20)));
+    }
+    let rva_to_off = |rva: u32| -> Option<u64> {
+        if rva == 0 {
+            return None;
+        }
+        for &(vsize, vaddr, rsize, roff) in &sections {
+            let span = vsize.max(rsize);
+            if rva >= vaddr && rva < vaddr.saturating_add(span) {
+                let delta = rva - vaddr;
+                if delta < rsize {
+                    return Some((roff + delta) as u64);
+                }
+            }
+        }
+        None
+    };
+    let read_cstr = |file: &mut std::fs::File, off: u64| -> Option<String> {
+        let mut buf = [0u8; 128];
+        if file.seek(SeekFrom::Start(off)).is_err() {
+            return None;
+        }
+        let n = file.read(&mut buf).ok()?;
+        let end = buf[..n].iter().position(|&b| b == 0).unwrap_or(n);
+        Some(String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase())
+    };
+    let check_name_rva = |file: &mut std::fs::File, name_rva: u32| -> bool {
+        if let Some(off) = rva_to_off(name_rva) {
+            if let Some(dll) = read_cstr(file, off) {
+                return FORBIDDEN_DLLS.contains(&dll.as_str());
+            }
+        }
+        false
+    };
+    // Import Directory (DataDirectory[1])
+    if num_rvas > 1 && dd_off + 16 <= opt_size {
+        let imp_rva = u32_le(&opt, dd_off + 8);
+        if let Some(mut pos) = rva_to_off(imp_rva) {
+            let mut desc = [0u8; 20];
+            for _ in 0..256 {
+                if !read_at(&mut f, pos, &mut desc) || desc.iter().all(|&b| b == 0) {
+                    break;
+                }
+                if check_name_rva(&mut f, u32_le(&desc, 12)) {
+                    return true;
+                }
+                pos += 20;
             }
         }
     }
+    // Delay-Load Import Directory (DataDirectory[13])
+    if num_rvas > 13 && dd_off + 14 * 8 <= opt_size {
+        let dimp_rva = u32_le(&opt, dd_off + 13 * 8);
+        if let Some(mut pos) = rva_to_off(dimp_rva) {
+            let mut desc = [0u8; 32];
+            for _ in 0..256 {
+                if !read_at(&mut f, pos, &mut desc) {
+                    break;
+                }
+                let attrs = u32_le(&desc, 0);
+                let name_ptr = u32_le(&desc, 4);
+                if name_ptr == 0 {
+                    break;
+                }
+                let name_rva = if (attrs & 1) != 0 {
+                    name_ptr
+                } else {
+                    (name_ptr as u64).saturating_sub(image_base) as u32
+                };
+                if check_name_rva(&mut f, name_rva) {
+                    return true;
+                }
+                pos += 32;
+            }
+        }
+    }
+    false
+}
 
-    let asset_target = platform_game_asset_name();
-    let url = format!("https://api.github.com/repos/{HORIZON_REPO}/releases?per_page=35");
+fn has_vxkex_installed() -> bool {
+    #[cfg(windows)]
+    {
+        for hive in [winreg::enums::HKEY_CURRENT_USER, winreg::enums::HKEY_LOCAL_MACHINE] {
+            let root = winreg::RegKey::predef(hive);
+            if root.open_subkey(r"SOFTWARE\VXsoft\VxKexLdr").is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn ensure_horizon_binary_win7_compatible(bin: &Path, bundle_root: &Path) -> AppResult<()> {
+    if crate::system::is_legacy_windows() && !has_vxkex_installed() && pe_has_win8_imports(bin) {
+        let name = bin
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("horizon binary");
+        return Err(LauncherError::Other(format!(
+            "[HORIZON_WIN7_INCOMPAT] {name} requires Windows 10+ APIs (ProcessPrng / WaitOnAddress / combase.dll) absent on stock Windows 7 SP1. Folder: {}. Install VxKex-NEXT, wait for the MrKimCoco/horizon-win7 build, or create a standard Minecraft Java profile (G1GC).",
+            bundle_root.display()
+        )));
+    }
+    Ok(())
+}
+
+async fn fetch_horizon_releases_from_repo(
+    client: &reqwest::Client,
+    repo: &str,
+    asset_target: &str,
+) -> AppResult<Vec<HorizonReleaseInfo>> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=35");
     let resp = client
         .get(&url)
         .header("Accept", "application/vnd.github+json")
@@ -705,7 +889,7 @@ pub async fn fetch_horizon_releases(
         .await?;
     if !resp.status().is_success() {
         return Err(LauncherError::Other(format!(
-            "GitHub Releases returned HTTP {} for {HORIZON_REPO}",
+            "GitHub Releases returned HTTP {} for {repo}",
             resp.status()
         )));
     }
@@ -755,15 +939,56 @@ pub async fn fetch_horizon_releases(
             .cmp(&rank(b))
             .then_with(|| b.published_at.cmp(&a.published_at))
     });
+    Ok(out)
+}
 
+pub async fn fetch_horizon_releases(
+    client: &reqwest::Client,
+    storage: &Storage,
+    force_refresh: bool,
+) -> AppResult<Vec<HorizonReleaseInfo>> {
+    let want_win7 = cfg!(all(target_os = "windows", target_arch = "x86_64"))
+        && crate::system::is_legacy_windows();
+    let cache_key = if want_win7 {
+        HORIZON_WIN7_RELEASES_CACHE_KEY
+    } else {
+        HORIZON_RELEASES_CACHE_KEY
+    };
+    if !force_refresh {
+        if let Some(cached) = storage.cache_get::<Vec<HorizonReleaseInfo>>(cache_key) {
+            if !cached.is_empty() {
+                return Ok(cached);
+            }
+        }
+    }
+
+    if want_win7 {
+        if let Ok(win7_out) =
+            fetch_horizon_releases_from_repo(client, HORIZON_WIN7_REPO, HORIZON_WIN7_ASSET).await
+        {
+            if !win7_out.is_empty() {
+                storage.cache_set(cache_key, &win7_out, 600);
+                return Ok(win7_out);
+            }
+        }
+    }
+
+    let (repo, asset_target) = select_horizon_release_source(false, false);
+    let out = fetch_horizon_releases_from_repo(client, repo, asset_target).await?;
     if !out.is_empty() {
-        storage.cache_set(HORIZON_RELEASES_CACHE_KEY, &out, 600);
+        storage.cache_set(cache_key, &out, 600);
     }
     Ok(out)
 }
 
 async fn check_resources_ready(bundle: &HorizonBundlePaths, prepared_dir: &Path) -> bool {
     if !prepared_dir.is_dir() {
+        return false;
+    }
+    if crate::system::is_legacy_windows()
+        && !has_vxkex_installed()
+        && pe_has_win8_imports(&bundle.prepare_bin)
+    {
         return false;
     }
     let mut cmd = Command::new(&bundle.prepare_bin);
@@ -919,8 +1144,13 @@ pub async fn install_horizon_runtime(
         })?,
     };
 
+    let sums_repo = if release.download_url.contains(HORIZON_WIN7_REPO) {
+        HORIZON_WIN7_REPO
+    } else {
+        HORIZON_REPO
+    };
     let sums_url = format!(
-        "https://github.com/{HORIZON_REPO}/releases/download/{}/SHA256SUMS",
+        "https://github.com/{sums_repo}/releases/download/{}/SHA256SUMS",
         urlencoding::encode(&release.tag)
     );
     let expected_sha256 = match client
@@ -1563,10 +1793,18 @@ pub async fn prepare_horizon_resources_with_logs(
             .arg(&assets_dir);
     }
 
+    ensure_horizon_binary_win7_compatible(&bundle.prepare_bin, &bundle.root_dir)?;
     prep_cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if !crate::system::windows_supports_zgc() {
+        let existing = std::env::var("JAVA_TOOL_OPTIONS").unwrap_or_default();
+        if !existing.contains("-XX:+Use") {
+            let next = format!("{existing} -XX:+UseG1GC").trim().to_string();
+            prep_cmd.env("JAVA_TOOL_OPTIONS", next);
+        }
+    }
     #[cfg(windows)]
     {
         prep_cmd.creation_flags(0x08000000);
@@ -1825,6 +2063,7 @@ pub async fn launch_horizon_instance(
         active_world.as_deref(),
     );
 
+    ensure_horizon_binary_win7_compatible(&bundle.client_bin, &bundle.root_dir)?;
     let mut cmd = Command::new(&bundle.client_bin);
     cmd.current_dir(&inst_dir)
         .env("HORIZON_HOME", &inst_dir)
@@ -2218,5 +2457,64 @@ mod tests {
         let win_appdata = Path::new(r"C:\Users\alex\AppData\Roaming");
         let win = official_minecraft_candidates_for_os("windows", None, Some(win_appdata));
         assert!(win.iter().any(|p| p == &win_appdata.join(".minecraft")));
+    }
+
+    #[test]
+    fn diagnoses_win7_entry_point_and_selects_win7_repo() {
+        let ep = diagnose_horizon_failure(Some(-1073741511), "");
+        let ep_msg = ep.as_deref().unwrap_or("");
+        assert!(ep_msg.contains("[HORIZON_WIN7_INCOMPAT]"));
+        assert!(ep_msg.contains("VxKex-NEXT"));
+
+        let dll = diagnose_horizon_failure(Some(-1073741515), "");
+        assert!(dll.as_deref().unwrap_or("").contains("[HORIZON_WIN7_INCOMPAT]"));
+
+        assert_eq!(
+            select_horizon_release_source(true, true),
+            (HORIZON_WIN7_REPO, HORIZON_WIN7_ASSET)
+        );
+        assert_eq!(
+            select_horizon_release_source(true, false),
+            (HORIZON_REPO, platform_game_asset_name())
+        );
+    }
+
+    #[test]
+    fn detects_win8_imports_in_synthetic_pe32_plus() {
+        let make_pe = |dll: &str| -> Vec<u8> {
+            let mut buf = vec![0u8; 0x600];
+            buf[0..2].copy_from_slice(b"MZ");
+            buf[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+            buf[0x80..0x84].copy_from_slice(b"PE\0\0");
+            buf[0x84 + 2..0x84 + 4].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+            buf[0x84 + 16..0x84 + 18].copy_from_slice(&240u16.to_le_bytes()); // opt_size
+            let opt = 0x80 + 24;
+            buf[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes()); // PE32+
+            buf[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes()); // num_rvas
+            // DataDirectory[1] = RVA 0x1000, size 40
+            buf[opt + 112 + 8..opt + 112 + 12].copy_from_slice(&0x1000u32.to_le_bytes());
+            buf[opt + 112 + 12..opt + 112 + 16].copy_from_slice(&40u32.to_le_bytes());
+            // Section header .rdata -> VA 0x1000, raw 0x200, size 0x400
+            let sec = opt + 240;
+            buf[sec + 8..sec + 12].copy_from_slice(&0x400u32.to_le_bytes());
+            buf[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+            buf[sec + 16..sec + 20].copy_from_slice(&0x400u32.to_le_bytes());
+            buf[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+            // Import descriptor at raw 0x200: name RVA 0x1040 (raw 0x240)
+            buf[0x200 + 12..0x200 + 16].copy_from_slice(&0x1040u32.to_le_bytes());
+            let name_bytes = dll.as_bytes();
+            buf[0x240..0x240 + name_bytes.len()].copy_from_slice(name_bytes);
+            buf[0x240 + name_bytes.len()] = 0;
+            buf
+        };
+        let base = std::env::temp_dir().join(format!("conq_pe_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        let bad = base.join("bad.exe");
+        let ok = base.join("ok.exe");
+        std::fs::write(&bad, make_pe("bcryptprimitives.dll")).unwrap();
+        std::fs::write(&ok, make_pe("KERNEL32.dll")).unwrap();
+        assert!(pe_has_win8_imports(&bad));
+        assert!(!pe_has_win8_imports(&ok));
+        let _ = std::fs::remove_dir_all(base);
     }
 }

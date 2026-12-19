@@ -2141,15 +2141,145 @@ pub fn dir_size(path: &Path) -> u64 {
     let mut total = 0u64;
     if let Ok(entries) = std::fs::read_dir(path) {
         for entry in entries.flatten() {
-            let p = entry.path();
-            if p.is_dir() {
-                total += dir_size(&p);
-            } else if let Ok(m) = entry.metadata() {
-                total += m.len();
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                total = total.saturating_add(dir_size(&entry.path()));
+            } else if ft.is_file() {
+                if let Ok(m) = entry.metadata() {
+                    total = total.saturating_add(m.len());
+                }
             }
         }
     }
     total
+}
+
+fn top_entries_in_dir(dir: &Path, limit: usize) -> (u64, usize, Vec<crate::models::InstanceStorageItem>) {
+    let mut items = Vec::new();
+    let mut total = 0u64;
+    let mut count = 0usize;
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let p = entry.path();
+            let sz = if ft.is_dir() {
+                dir_size(&p)
+            } else if ft.is_file() {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            } else {
+                continue;
+            };
+            total = total.saturating_add(sz);
+            count += 1;
+            let name = entry.file_name().to_string_lossy().to_string();
+            items.push(crate::models::InstanceStorageItem {
+                name,
+                path: p.to_string_lossy().to_string(),
+                size_bytes: sz,
+            });
+        }
+    }
+    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.name.cmp(&b.name)));
+    items.truncate(limit);
+    (total, count, items)
+}
+
+pub fn build_instance_storage_breakdown(instance_id: &str, root: &Path) -> crate::models::InstanceStorageBreakdown {
+    let (mods_bytes, mods_count, mods_items) = top_entries_in_dir(&root.join("mods"), 5);
+    let (worlds_bytes, worlds_count, worlds_items) = top_entries_in_dir(&root.join("saves"), 5);
+    let (rp_bytes, rp_count, mut rp_items) = top_entries_in_dir(&root.join("resourcepacks"), 5);
+    let (sp_bytes, sp_count, sp_items) = top_entries_in_dir(&root.join("shaderpacks"), 5);
+    rp_items.extend(sp_items);
+    rp_items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.name.cmp(&b.name)));
+    rp_items.truncate(5);
+    let packs_bytes = rp_bytes.saturating_add(sp_bytes);
+    let packs_count = rp_count + sp_count;
+
+    let mut other_bytes = 0u64;
+    let mut other_count = 0usize;
+    let mut other_items = Vec::new();
+    let known = ["mods", "saves", "resourcepacks", "shaderpacks"];
+    if let Ok(entries) = std::fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if known.iter().any(|k| k.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            let p = entry.path();
+            let sz = if ft.is_dir() {
+                dir_size(&p)
+            } else if ft.is_file() {
+                entry.metadata().map(|m| m.len()).unwrap_or(0)
+            } else {
+                continue;
+            };
+            other_bytes = other_bytes.saturating_add(sz);
+            other_count += 1;
+            other_items.push(crate::models::InstanceStorageItem {
+                name,
+                path: p.to_string_lossy().to_string(),
+                size_bytes: sz,
+            });
+        }
+    }
+    other_items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.name.cmp(&b.name)));
+    other_items.truncate(5);
+
+    let total_bytes = mods_bytes
+        .saturating_add(worlds_bytes)
+        .saturating_add(packs_bytes)
+        .saturating_add(other_bytes);
+
+    crate::models::InstanceStorageBreakdown {
+        instance_id: instance_id.to_string(),
+        total_bytes,
+        categories: vec![
+            crate::models::InstanceStorageCategory {
+                key: "mods".into(),
+                label: "Mods".into(),
+                size_bytes: mods_bytes,
+                item_count: mods_count,
+                items: mods_items,
+            },
+            crate::models::InstanceStorageCategory {
+                key: "worlds".into(),
+                label: "Worlds".into(),
+                size_bytes: worlds_bytes,
+                item_count: worlds_count,
+                items: worlds_items,
+            },
+            crate::models::InstanceStorageCategory {
+                key: "resourcepacks".into(),
+                label: "Packs".into(),
+                size_bytes: packs_bytes,
+                item_count: packs_count,
+                items: rp_items,
+            },
+            crate::models::InstanceStorageCategory {
+                key: "other".into(),
+                label: "Other".into(),
+                size_bytes: other_bytes,
+                item_count: other_count,
+                items: other_items,
+            },
+        ],
+    }
 }
 
 fn count_part_files_bytes(path: &Path) -> u64 {
@@ -2507,6 +2637,37 @@ mod tests {
         assert!(!saved2.rail_hold_enabled);
         assert_eq!(saved2.rail_hold_ms, 3000);
         assert!(!saved2.spotify_enabled);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn computes_instance_storage_breakdown_categories() {
+        let dir = std::env::temp_dir().join(format!("conq_bd_test_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(dir.join("mods")).unwrap();
+        std::fs::create_dir_all(dir.join("saves").join("MyWorld")).unwrap();
+        std::fs::create_dir_all(dir.join("resourcepacks")).unwrap();
+        std::fs::create_dir_all(dir.join("shaderpacks")).unwrap();
+        std::fs::write(dir.join("mods").join("big.jar"), vec![0u8; 4096]).unwrap();
+        std::fs::write(dir.join("mods").join("small.jar"), vec![0u8; 512]).unwrap();
+        std::fs::write(dir.join("saves").join("MyWorld").join("region.mca"), vec![0u8; 8192]).unwrap();
+        std::fs::write(dir.join("resourcepacks").join("rp.zip"), vec![0u8; 1024]).unwrap();
+        std::fs::write(dir.join("shaderpacks").join("sp.zip"), vec![0u8; 2048]).unwrap();
+        std::fs::write(dir.join("options.txt"), vec![0u8; 128]).unwrap();
+
+        let bd = build_instance_storage_breakdown("inst-1", &dir);
+        assert_eq!(bd.instance_id, "inst-1");
+        assert_eq!(bd.total_bytes, 4096 + 512 + 8192 + 1024 + 2048 + 128);
+        let mods = bd.categories.iter().find(|c| c.key == "mods").unwrap();
+        assert_eq!(mods.size_bytes, 4608);
+        assert_eq!(mods.item_count, 2);
+        assert_eq!(mods.items[0].name, "big.jar");
+        let packs = bd.categories.iter().find(|c| c.key == "resourcepacks").unwrap();
+        assert_eq!(packs.size_bytes, 3072);
+        let worlds = bd.categories.iter().find(|c| c.key == "worlds").unwrap();
+        assert_eq!(worlds.size_bytes, 8192);
+        let other = bd.categories.iter().find(|c| c.key == "other").unwrap();
+        assert_eq!(other.size_bytes, 128);
+
         let _ = std::fs::remove_dir_all(dir);
     }
 }

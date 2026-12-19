@@ -715,6 +715,40 @@ pub struct StorageItemEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct InstanceStorageItem {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStorageCategory {
+    pub key: String,
+    pub label: String,
+    pub size_bytes: u64,
+    pub item_count: usize,
+    pub items: Vec<InstanceStorageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceStorageBreakdown {
+    pub instance_id: String,
+    pub total_bytes: u64,
+    pub categories: Vec<InstanceStorageCategory>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstanceSizeEntry {
+    pub id: String,
+    pub name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StorageDeleteTarget {
     pub id: String,
     pub kind: String,
