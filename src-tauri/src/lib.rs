@@ -1502,6 +1502,37 @@ async fn export_pack_file(
     .await
 }
 
+fn spawn_memory_trim_deferred(delay_ms: u64) {
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        }
+        let _ = crate::system::trim_process_tree_memory();
+    });
+}
+
+fn release_idle_webviews_and_trim(app: &AppHandle, state: &AppState) {
+    if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
+        let _ = bw.close();
+    }
+    let spotify_playing = state
+        .spotify_state
+        .lock()
+        .map(|g| g.playing)
+        .unwrap_or(false);
+    if !spotify_playing && app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some() {
+        shutdown_spotify_webview(app, &state.spotify_state);
+    }
+    spawn_memory_trim_deferred(0);
+    spawn_memory_trim_deferred(1500);
+}
+
+fn is_main_window_awake(app: &AppHandle) -> bool {
+    app.get_window("main")
+        .map(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+        .unwrap_or(false)
+}
+
 fn make_launch_callbacks(
     app: &AppHandle,
     state: &AppState,
@@ -1512,6 +1543,10 @@ fn make_launch_callbacks(
         Arc::new(std::sync::Mutex::new(Vec::new()));
     let flush_scheduled = Arc::new(AtomicBool::new(false));
     let log_cb: LogCallback = Arc::new(move |ev: GameLogEvent| {
+        // Logs are always persisted in ProcessManager's ring buffer; skip WebView IPC while hidden/minimized.
+        if !is_main_window_awake(&app_log) {
+            return;
+        }
         let immediate = {
             let mut guard = pending_logs.lock().expect("log batch lock");
             guard.push(ev);
@@ -1528,13 +1563,13 @@ fn make_launch_callbacks(
             let pending_flush = pending_logs.clone();
             let flag_flush = flush_scheduled.clone();
             tauri::async_runtime::spawn(async move {
-                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(180)).await;
                 flag_flush.store(false, Ordering::Release);
                 let batch = {
                     let mut guard = pending_flush.lock().expect("log batch lock");
                     std::mem::take(&mut *guard)
                 };
-                if !batch.is_empty() {
+                if !batch.is_empty() && is_main_window_awake(&app_flush) {
                     let _ = app_flush.emit("game-log-batch", batch);
                 }
             });
@@ -1547,10 +1582,13 @@ fn make_launch_callbacks(
         .map(|s| s.minimize_on_launch)
         .unwrap_or(false);
     let status_cb: StatusCallback = Arc::new(move |ev: InstanceStatusEvent| {
-        if minimize_on_launch && ev.status == "running" {
-            if let Some(w) = app_st.get_window("main") {
-                let _ = w.minimize();
+        if ev.status == "running" {
+            if minimize_on_launch {
+                if let Some(w) = app_st.get_window("main") {
+                    let _ = w.minimize();
+                }
             }
+            spawn_memory_trim_deferred(400);
         }
         let _ = app_st.emit("instance-status", ev);
     });
@@ -1562,12 +1600,18 @@ fn make_launch_callbacks(
 }
 
 #[tauri::command]
+fn trim_launcher_memory() {
+    spawn_memory_trim_deferred(200);
+}
+
+#[tauri::command]
 async fn launch_instance(
     app: AppHandle,
     state: State<'_, AppState>,
     instance_id: String,
     task_id: Option<String>,
 ) -> AppResult<()> {
+    release_idle_webviews_and_trim(&app, &state);
     let tid = task_id.unwrap_or_else(|| format!("launch-{instance_id}"));
     let (cb, log_cb, status_cb, quickplay_cb) = make_launch_callbacks(&app, &state);
 
@@ -1613,6 +1657,7 @@ async fn launch_quick_play(
             )
         })?;
 
+    release_idle_webviews_and_trim(&app, &state);
     let tid = task_id.unwrap_or_else(|| format!("quickplay-{instance_id}"));
     let (cb, log_cb, status_cb, quickplay_cb) = make_launch_callbacks(&app, &state);
 
@@ -1656,6 +1701,7 @@ async fn launch_instance_world(
         )));
     }
 
+    release_idle_webviews_and_trim(&app, &state);
     let tid = task_id.unwrap_or_else(|| format!("world-{instance_id}"));
     let (cb, log_cb, status_cb, quickplay_cb) = make_launch_callbacks(&app, &state);
 
@@ -3042,6 +3088,7 @@ fn resize_in_app_browser(
 fn close_in_app_browser(app: AppHandle) -> AppResult<()> {
     if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
         let _ = wv.close();
+        spawn_memory_trim_deferred(300);
     }
     Ok(())
 }
@@ -3226,6 +3273,17 @@ fn hide_spotify_player(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> AppResult<SpotifyPlayerState> {
+    let is_playing = state
+        .spotify_state
+        .lock()
+        .map(|g| g.playing)
+        .unwrap_or(false);
+    // Destroy idle Spotify WebView + Widevine DRM process (~300 MB) when music is not playing.
+    if !is_playing {
+        let snap = shutdown_spotify_webview(&app, &state.spotify_state);
+        spawn_memory_trim_deferred(300);
+        return Ok(snap);
+    }
     if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
         let _ = wv.hide();
     }
@@ -3553,6 +3611,7 @@ pub fn run() {
                                     let _ = window.hide();
                                     api.prevent_close();
                                     minimized_to_tray = true;
+                                    release_idle_webviews_and_trim(window.app_handle(), &st);
                                 }
                             }
                             if !minimized_to_tray {
@@ -3562,6 +3621,11 @@ pub fn run() {
                                 }
                                 shutdown_spotify_webview(window.app_handle(), &st.spotify_state);
                             }
+                        }
+                    }
+                    WindowEvent::Resized(_) => {
+                        if window.is_minimized().unwrap_or(false) {
+                            spawn_memory_trim_deferred(300);
                         }
                     }
                     WindowEvent::Destroyed => {
@@ -3575,6 +3639,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
+            trim_launcher_memory,
             update_settings,
             detect_gpus,
             list_accounts,

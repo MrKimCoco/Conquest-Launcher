@@ -2149,6 +2149,48 @@
       }),
       dispose: () => {
         try { ro?.disconnect(); } catch {}
+        try {
+          if (viewer.scene) viewer.scene.onBeforeRender = null;
+          const disposeMat = (m) => {
+            if (!m) return;
+            for (const key of ["map", "alphaMap", "emissiveMap", "roughnessMap", "metalnessMap", "normalMap"]) {
+              if (m[key] && typeof m[key].dispose === "function") {
+                try { m[key].dispose(); } catch {}
+              }
+            }
+            if (typeof m.dispose === "function") {
+              try { m.dispose(); } catch {}
+            }
+          };
+          const disposedGeos = new Set();
+          const disposeTree = (root) => {
+            if (!root || typeof root.traverse !== "function") return;
+            root.traverse((obj) => {
+              if (obj.geometry && !disposedGeos.has(obj.geometry)) {
+                disposedGeos.add(obj.geometry);
+                try { obj.geometry.dispose?.(); } catch {}
+              }
+              if (Array.isArray(obj.material)) {
+                obj.material.forEach(disposeMat);
+              } else if (obj.material) {
+                disposeMat(obj.material);
+              }
+            });
+          };
+          disposeTree(env.world);
+          if (currentNameTagSprite) {
+            disposeMat(currentNameTagSprite.material);
+            currentNameTagSprite = null;
+          }
+          for (const s of env.snowLayers3D || []) {
+            try { s.tex?.dispose?.(); } catch {}
+            disposeMat(s.mat);
+          }
+          try { env.campfireFireTex?.dispose?.(); } catch {}
+          try { env.campfireLitTex?.dispose?.(); } catch {}
+          try { env.cloudsTex?.dispose?.(); } catch {}
+          viewer.scene?.remove?.(env.world);
+        } catch {}
       },
     };
   }

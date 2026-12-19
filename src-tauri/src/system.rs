@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::sync::OnceLock;
 
-use sysinfo::System;
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::models::{HardwareInfo, JvmPreset};
 
@@ -222,16 +222,103 @@ pub fn ensure_windows_webview2_ready() -> bool {
     }
 }
 
+pub fn is_trimmable_webview_process_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    lower.contains("msedgewebview2") || lower.contains("webview2")
+}
+
+/// Ask Windows to trim cold/unused working-set pages from the launcher and its
+/// child WebView2 processes so Minecraft receives maximum physical RAM.
+/// Uses Win32 `kernel32.dll` APIs supported since Windows XP / Windows 7 SP1.
+pub fn trim_process_tree_memory() -> usize {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn OpenProcess(dw_desired_access: u32, b_inherit_handle: i32, dw_process_id: u32) -> *mut core::ffi::c_void;
+            fn SetProcessWorkingSetSizeEx(
+                h_process: *mut core::ffi::c_void,
+                dw_minimum_working_set_size: usize,
+                dw_maximum_working_set_size: usize,
+                flags: u32,
+            ) -> i32;
+            fn CloseHandle(h_object: *mut core::ffi::c_void) -> i32;
+        }
+
+        const PROCESS_SET_QUOTA: u32 = 0x0100;
+        const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+
+        let self_u32 = std::process::id();
+        let self_pid = Pid::from_u32(self_u32);
+        let mut sys = System::new();
+        sys.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing(),
+        );
+
+        let mut target_pids = vec![self_u32];
+        for (pid, proc_info) in sys.processes() {
+            if *pid == self_pid {
+                continue;
+            }
+            let pname = proc_info.name().to_string_lossy();
+            if !is_trimmable_webview_process_name(&pname) {
+                continue;
+            }
+            let mut cursor = proc_info.parent();
+            let mut depth = 0usize;
+            while let Some(parent_pid) = cursor {
+                if parent_pid == self_pid {
+                    target_pids.push(pid.as_u32());
+                    break;
+                }
+                depth += 1;
+                if depth > 8 {
+                    break;
+                }
+                cursor = sys.process(parent_pid).and_then(|p| p.parent());
+            }
+        }
+
+        let mut trimmed = 0usize;
+        for pid in target_pids {
+            unsafe {
+                let handle = OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, 0, pid);
+                if !handle.is_null() {
+                    if SetProcessWorkingSetSizeEx(handle, usize::MAX, usize::MAX, 0) != 0 {
+                        trimmed += 1;
+                    }
+                    let _ = CloseHandle(handle);
+                }
+            }
+        }
+        trimmed
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+pub fn current_available_ram_mb() -> u64 {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    (sys.available_memory() / (1024 * 1024)).max(256)
+}
+
 pub fn recommend_for_specs_for_platform(
     logical_cores: usize,
     total_ram_mb: u64,
-    zgc_supported: bool,
+    _zgc_supported: bool,
 ) -> (u32, String, String) {
     let rec_ram = if total_ram_mb <= 4608 {
         2048
     } else if total_ram_mb <= 8704 {
-        3584
+        3072
     } else if total_ram_mb <= 17408 {
+        4096
+    } else if total_ram_mb <= 28672 {
         6144
     } else {
         8192
@@ -240,12 +327,8 @@ pub fn recommend_for_specs_for_platform(
     if logical_cores <= 4 || total_ram_mb <= 6656 {
         (rec_ram, "low_end".to_string(), "low_end".to_string())
     } else if logical_cores >= 8 && total_ram_mb >= 12288 {
-        let preset = if zgc_supported {
-            "conquest_zgc"
-        } else {
-            "modpack_g1gc"
-        };
-        (rec_ram, preset.to_string(), "high_perf".to_string())
+        // Default to fast-boot G1GC; ZGC remains selectable in Settings for 32 GB+ systems.
+        (rec_ram, "modpack_g1gc".to_string(), "high_perf".to_string())
     } else {
         (rec_ram, "modpack_g1gc".to_string(), "balanced".to_string())
     }
@@ -311,10 +394,15 @@ pub fn resolve_jvm_args_for_platform(
     let safe_ram = ram_mb.clamp(512, 65536);
     let cores = logical_cores.max(1);
     let preset = JvmPreset::from_str_lossy(preset_str);
-    let init_ram = if safe_ram >= 4096 {
-        1024
-    } else {
-        safe_ram.min(512)
+    let init_ram = match preset {
+        JvmPreset::ModpackG1gc => (safe_ram / 4).clamp(512, 1536).min(safe_ram),
+        _ => {
+            if safe_ram >= 4096 {
+                1024
+            } else {
+                safe_ram.min(512)
+            }
+        }
     };
     let mut args = vec![
         format!("-Xms{}M", init_ram),
@@ -325,6 +413,7 @@ pub fn resolve_jvm_args_for_platform(
         JvmPreset::LowEnd => {
             let gc_threads = (cores / 2).clamp(1, 2);
             args.extend([
+                "-Xshare:auto".into(),
                 "-XX:+UseG1GC".into(),
                 format!("-XX:ParallelGCThreads={gc_threads}"),
                 "-XX:ConcGCThreads=1".into(),
@@ -361,6 +450,7 @@ pub fn resolve_jvm_args_for_platform(
                 ]);
             } else {
                 args.extend([
+                    "-Xshare:auto".into(),
                     "-XX:+UseG1GC".into(),
                     "-XX:+ParallelRefProcEnabled".into(),
                     "-XX:MaxGCPauseMillis=50".into(),
@@ -370,7 +460,7 @@ pub fn resolve_jvm_args_for_platform(
                     "-XX:G1MaxNewSizePercent=40".into(),
                     "-XX:G1HeapRegionSize=16M".into(),
                     "-XX:G1ReservePercent=15".into(),
-                    "-XX:InitiatingHeapOccupancyPercent=20".into(),
+                    "-XX:InitiatingHeapOccupancyPercent=35".into(),
                     "-XX:SoftRefLRUPolicyMSPerMB=50".into(),
                     "-XX:+PerfDisableSharedMem".into(),
                     "-Djava.net.preferIPv4Stack=true".into(),
@@ -379,6 +469,7 @@ pub fn resolve_jvm_args_for_platform(
         }
         JvmPreset::ModpackG1gc => {
             args.extend([
+                "-Xshare:auto".into(),
                 "-XX:+UseG1GC".into(),
                 "-XX:+ParallelRefProcEnabled".into(),
                 "-XX:MaxGCPauseMillis=100".into(),
@@ -388,7 +479,7 @@ pub fn resolve_jvm_args_for_platform(
                 "-XX:G1MaxNewSizePercent=45".into(),
                 "-XX:G1HeapRegionSize=16M".into(),
                 "-XX:G1ReservePercent=15".into(),
-                "-XX:InitiatingHeapOccupancyPercent=20".into(),
+                "-XX:InitiatingHeapOccupancyPercent=35".into(),
                 "-XX:+PerfDisableSharedMem".into(),
                 "-XX:SoftRefLRUPolicyMSPerMB=50".into(),
                 "-Djava.net.preferIPv4Stack=true".into(),
@@ -446,15 +537,27 @@ mod tests {
         assert_eq!(tier, "low_end");
 
         let (ram4, preset4, _) = recommend_for_specs(4, 8192);
-        assert_eq!(ram4, 3584);
+        assert_eq!(ram4, 3072);
         assert_eq!(preset4, "low_end");
     }
 
     #[test]
-    fn high_spec_pcs_recommend_conquest_zgc_and_safe_java_flags() {
-        let (ram, preset, _) = recommend_for_specs(12, 16384);
-        assert_eq!(ram, 6144);
-        assert_eq!(preset, "conquest_zgc");
+    fn high_spec_pcs_recommend_fast_boot_g1gc_and_keep_opt_in_zgc_safe() {
+        let (ram, preset, tier) = recommend_for_specs(12, 16384);
+        assert_eq!(ram, 4096);
+        assert_eq!(preset, "modpack_g1gc");
+        assert_eq!(tier, "high_perf");
+
+        let (ram32, preset32, _) = recommend_for_specs(16, 32768);
+        assert_eq!(ram32, 8192);
+        assert_eq!(preset32, "modpack_g1gc");
+
+        let g1_flags = resolve_jvm_args_for_platform("modpack_g1gc", 21, 6144, 12, "", true);
+        assert!(g1_flags.contains(&"-Xms1536M".to_string()));
+        assert!(g1_flags.contains(&"-Xmx6144M".to_string()));
+        assert!(g1_flags.contains(&"-Xshare:auto".to_string()));
+        assert!(g1_flags.contains(&"-XX:+UseG1GC".to_string()));
+        assert!(g1_flags.contains(&"-XX:InitiatingHeapOccupancyPercent=35".to_string()));
 
         let flags25 = resolve_jvm_args_for_platform("conquest_zgc", 25, 6144, 12, "-DFoo=bar", true);
         assert!(flags25.contains(&"-XX:+UseZGC".to_string()));
@@ -467,6 +570,15 @@ mod tests {
         assert!(flags17.contains(&"-XX:+UseG1GC".to_string()));
         assert!(flags17.contains(&"-XX:+ParallelRefProcEnabled".to_string()));
         assert!(!flags17.contains(&"-XX:+UseCompactObjectHeaders".to_string()));
+    }
+
+    #[test]
+    fn trimmable_webview_filter_never_touches_minecraft_java_processes() {
+        assert!(is_trimmable_webview_process_name("msedgewebview2.exe"));
+        assert!(is_trimmable_webview_process_name("MSEdgeWebView2.exe"));
+        assert!(!is_trimmable_webview_process_name("javaw.exe"));
+        assert!(!is_trimmable_webview_process_name("java.exe"));
+        assert!(!is_trimmable_webview_process_name("horizon-client.exe"));
     }
 
     #[test]

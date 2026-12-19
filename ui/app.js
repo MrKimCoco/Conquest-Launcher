@@ -583,8 +583,35 @@ function resizeAsciiMatrixGrid(canvas) {
   return { w, h };
 }
 
+function stopAsciiMatrixLoopOnly() {
+  if (asciiBgState.raf) {
+    cancelAnimationFrame(asciiBgState.raf);
+    asciiBgState.raf = 0;
+  }
+}
+
+function resumeAsciiMatrixLoop() {
+  if (
+    !asciiBgState.palette ||
+    asciiBgState.reducedMotion ||
+    asciiBgState.paused ||
+    !asciiBgState.windowFocused ||
+    document.hidden ||
+    asciiBgState.raf
+  ) {
+    return;
+  }
+  asciiBgState.lastFrameTs = 0;
+  asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+}
+
 function drawAsciiMatrixFrame(ts) {
-  if (!asciiBgState.palette) {
+  if (
+    !asciiBgState.palette ||
+    asciiBgState.paused ||
+    !asciiBgState.windowFocused ||
+    document.hidden
+  ) {
     asciiBgState.raf = 0;
     return;
   }
@@ -593,7 +620,6 @@ function drawAsciiMatrixFrame(ts) {
   } else {
     asciiBgState.raf = 0;
   }
-  if (asciiBgState.paused || !asciiBgState.windowFocused || document.hidden) return;
   if (ts - asciiBgState.lastFrameTs < ASCII_FRAME_MS) return;
   asciiBgState.lastFrameTs = ts;
 
@@ -702,12 +728,20 @@ function startAsciiMatrixBg(palette = "prism") {
     });
     window.addEventListener("blur", () => {
       asciiBgState.windowFocused = false;
+      stopAsciiMatrixLoopOnly();
     });
     window.addEventListener("focus", () => {
       asciiBgState.windowFocused = true;
-      if (asciiBgState.palette && !asciiBgState.raf && !asciiBgState.reducedMotion) {
-        asciiBgState.lastFrameTs = 0;
-        asciiBgState.raf = requestAnimationFrame(drawAsciiMatrixFrame);
+      resumeAsciiMatrixLoop();
+      if (state.activeView === "instance-detail" && state.detailTab === "console") {
+        refreshInstanceConsoleFromBackend().then(renderConsole).catch(() => {});
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopAsciiMatrixLoopOnly();
+      } else {
+        resumeAsciiMatrixLoop();
       }
     });
     window.addEventListener(
@@ -1624,6 +1658,9 @@ function setView(viewName) {
   }
   for (const btn of document.querySelectorAll(".nav-item[data-view]")) {
     btn.classList.toggle("active", btn.getAttribute("data-view") === viewName);
+  }
+  if (viewName !== "skins" && state.skinViewer) {
+    disposeSkinViewer();
   }
   syncSkinViewerPauseState();
   renderSidebarRecents();
@@ -2770,13 +2807,63 @@ const MAX_UI_CONSOLE_LINES = 800;
 let activeTasksRafId = 0;
 let consoleRenderTimer = null;
 
+function disposeSkinViewer() {
+  const viewer = state.skinViewer;
+  const lobby = state.skinLobby;
+  state.skinViewer = null;
+  state.skinLobby = null;
+  if (lobby) {
+    try { lobby.dispose?.(); } catch {}
+  }
+  if (viewer) {
+    try { viewer.renderPaused = true; } catch {}
+    try { viewer.renderer?.forceContextLoss?.(); } catch {}
+    try { viewer.renderer?.dispose?.(); } catch {}
+    try { viewer.dispose?.(); } catch {}
+    // Replace the lost-context canvas cleanly so Chromium frees GPU memory immediately
+    // while keeping `#skin-3d-canvas` ready for a fresh WebGL context next time Skins opens.
+    const oldCanvas = el("skin-3d-canvas");
+    if (oldCanvas && oldCanvas.parentNode) {
+      const fresh = oldCanvas.cloneNode(false);
+      fresh.width = 1;
+      fresh.height = 1;
+      oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
+    }
+    invoke("trim_launcher_memory").catch(() => {});
+  }
+}
+
+function clearTransientUiMemory() {
+  const activeIds = new Set(
+    Object.entries(state.statuses || {})
+      .filter(([, st]) => st === "preparing" || st === "running")
+      .map(([id]) => id)
+  );
+  if (state.selectedInstanceId) activeIds.add(state.selectedInstanceId);
+  for (const id of Object.keys(state.logsByInstance || {})) {
+    if (!activeIds.has(id)) delete state.logsByInstance[id];
+  }
+  while (state.skinPortraitCache && state.skinPortraitCache.size > 16) {
+    const firstKey = state.skinPortraitCache.keys().next().value;
+    if (firstKey === undefined) break;
+    state.skinPortraitCache.delete(firstKey);
+  }
+}
+
 function syncBackgroundPauseState() {
   const gameActive =
     (state.launchingIds && state.launchingIds.size > 0) ||
     Object.values(state.statuses || {}).some((st) => st === "preparing" || st === "running");
   asciiBgState.paused = gameActive;
   document.body.classList.toggle("bg-paused", gameActive);
-  window.ConquestBg?.setPaused?.(false);
+  if (gameActive) {
+    stopAsciiMatrixLoopOnly();
+    if (state.skinViewer) disposeSkinViewer();
+    clearTransientUiMemory();
+  } else {
+    resumeAsciiMatrixLoop();
+  }
+  window.ConquestBg?.setPaused?.(gameActive);
   window.ConquestBg?.setLowPower?.(gameActive);
 }
 
@@ -4379,6 +4466,8 @@ async function initOrRefreshSkinStudio(forceNetwork = false) {
   const active = state.accounts.find((a) => a.active) || state.accounts[0];
 
   if (!state.skinViewer && window.skinview3d && canvas) {
+    state.selectedSkinId = null;
+    state.selectedDefaultSkinId = null;
     const rect = stage?.getBoundingClientRect();
     state.skinViewer = new window.skinview3d.SkinViewer({
       canvas,
@@ -4710,6 +4799,10 @@ async function renderSkinLibrary() {
           dataUrl = await getCachedSkinDataUrl(s.id);
         } catch {}
         portrait = await renderFullBodySkinPortrait(dataUrl, s.variant);
+        if (state.skinPortraitCache.size >= 24) {
+          const oldestKey = state.skinPortraitCache.keys().next().value;
+          if (oldestKey !== undefined) state.skinPortraitCache.delete(oldestKey);
+        }
         state.skinPortraitCache.set(cacheKey, portrait);
       }
       return { ...s, portrait };

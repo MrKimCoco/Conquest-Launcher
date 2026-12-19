@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::Utc;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
@@ -38,14 +39,105 @@ pub enum LaunchTarget {
     QuickPlaySingleplayer(String),
 }
 
-#[derive(Clone)]
+const DISK_PREP_CACHE_SCHEMA: u32 = 1;
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CachedLaunchPrep {
+    #[serde(default)]
+    pub schema_version: u32,
     pub profile: VersionJson,
     pub vanilla: VersionJson,
     pub resolved_loader_ver: Option<String>,
     pub classpath: Vec<PathBuf>,
     pub natives_dir: PathBuf,
     pub client_jar: PathBuf,
+    #[serde(default)]
+    pub asset_index_path: Option<PathBuf>,
+}
+
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in input.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+fn disk_prep_cache_dir(meta_root: &Path) -> PathBuf {
+    meta_root.join("prep_cache_v1")
+}
+
+fn disk_prep_cache_path(meta_root: &Path, key: &str) -> PathBuf {
+    disk_prep_cache_dir(meta_root).join(format!("{}.json", fnv1a_64_hex(key)))
+}
+
+fn is_valid_cached_prep(c: &CachedLaunchPrep) -> bool {
+    c.schema_version == DISK_PREP_CACHE_SCHEMA
+        && c.client_jar.is_file()
+        && c.natives_dir.is_dir()
+        && c.asset_index_path.as_ref().is_none_or(|p| p.is_file())
+        && !c.classpath.is_empty()
+        && c.classpath.iter().all(|p| p.is_file())
+}
+
+pub fn load_disk_prep_cache(meta_root: &Path, key: &str) -> Option<CachedLaunchPrep> {
+    let path = disk_prep_cache_path(meta_root, key);
+    let raw = std::fs::read(&path).ok()?;
+    let prep: CachedLaunchPrep = serde_json::from_slice(&raw).ok()?;
+    if is_valid_cached_prep(&prep) {
+        Some(prep)
+    } else {
+        let _ = std::fs::remove_file(&path);
+        None
+    }
+}
+
+pub fn save_disk_prep_cache(meta_root: &Path, key: &str, prep: &CachedLaunchPrep) {
+    let dir = disk_prep_cache_dir(meta_root);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = disk_prep_cache_path(meta_root, key);
+    if let Ok(bytes) = serde_json::to_vec(prep) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, bytes).is_ok() {
+            if std::fs::rename(&tmp, &path).is_err() {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        }
+    }
+}
+
+pub fn clear_disk_prep_cache(meta_root: &Path) {
+    let _ = std::fs::remove_dir_all(disk_prep_cache_dir(meta_root));
+}
+
+pub fn resolve_launch_java_executable(java_path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if java_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("java.exe"))
+        {
+            let javaw = java_path.with_file_name("javaw.exe");
+            if javaw.is_file() {
+                return javaw;
+            }
+        }
+    }
+    java_path.to_path_buf()
+}
+
+pub fn should_fallback_zgc_for_low_memory(
+    jvm_preset: &str,
+    ram_mb: u32,
+    available_ram_mb: u64,
+) -> bool {
+    jvm_preset.trim().eq_ignore_ascii_case("conquest_zgc")
+        && available_ram_mb > 0
+        && available_ram_mb < (ram_mb as u64).saturating_add(1536)
 }
 
 pub struct ProcessManager {
@@ -382,8 +474,18 @@ pub fn build_launch_args_with_target(
         _ => inst.jvm_args.clone(),
     };
 
-    let mut jvm_args = resolve_jvm_args(
+    let effective_preset = if should_fallback_zgc_for_low_memory(
         &inst.jvm_preset,
+        inst.ram_mb,
+        _available_ram_mb,
+    ) {
+        "modpack_g1gc"
+    } else {
+        &inst.jvm_preset
+    };
+
+    let mut jvm_args = resolve_jvm_args(
+        effective_preset,
         java_major,
         inst.ram_mb,
         logical_cores,
@@ -712,6 +814,7 @@ pub async fn repair_instance_files(
 
     let res: AppResult<()> = async {
         let meta_root = storage.meta_root();
+        clear_disk_prep_cache(&meta_root);
         let vanilla_json =
             crate::mojang::fetch_vanilla_version_json(client, &meta_root, &inst.mc_version).await?;
         let req_java = required_java_major(
@@ -915,7 +1018,7 @@ pub async fn launch_instance_with_options(
             return Ok(());
         }
 
-        // 2. Ensure Vanilla JSON, Java Runtime & Mod Loader profile (with in-memory launch prep cache)
+        // 2. Ensure Vanilla JSON, Java Runtime & Mod Loader profile (in-memory + disk launch prep cache)
         let meta_root = storage.meta_root();
         let initial_cache_key = format!(
             "{}|{}|{}|{}",
@@ -924,12 +1027,14 @@ pub async fn launch_instance_with_options(
             inst.mc_version,
             inst.loader_version.as_deref().unwrap_or("")
         );
-        let cached_prep = procs.get_prep_cache(&initial_cache_key).filter(|c| {
-            c.client_jar.is_file()
-                && c.natives_dir.is_dir()
-                && c.classpath.first().is_none_or(|p| p.is_file())
-                && c.classpath.last().is_none_or(|p| p.is_file())
-        });
+        let cached_prep = procs
+            .get_prep_cache(&initial_cache_key)
+            .filter(is_valid_cached_prep)
+            .or_else(|| {
+                let disk = load_disk_prep_cache(&meta_root, &initial_cache_key)?;
+                procs.set_prep_cache(initial_cache_key.clone(), disk.clone());
+                Some(disk)
+            });
 
         let (vanilla, profile, resolved_loader_ver, classpath, natives_dir, java_rt, effective_gpu) =
             if let Some(cached) = cached_prep {
@@ -1032,13 +1137,19 @@ pub async fn launch_instance_with_options(
                     .join("versions")
                     .join(&vanilla.id)
                     .join(format!("{}.jar", vanilla.id));
+                let asset_index_path = vanilla
+                    .asset_index
+                    .as_ref()
+                    .map(|a| meta_root.join("assets").join("indexes").join(format!("{}.json", a.id)));
                 let prep = CachedLaunchPrep {
+                    schema_version: DISK_PREP_CACHE_SCHEMA,
                     profile: profile.clone(),
                     vanilla: vanilla.clone(),
                     resolved_loader_ver: resolved_loader_ver.clone(),
                     classpath: classpath.clone(),
                     natives_dir: natives_dir.clone(),
                     client_jar,
+                    asset_index_path,
                 };
                 let resolved_cache_key = format!(
                     "{}|{}|{}|{}",
@@ -1047,7 +1158,12 @@ pub async fn launch_instance_with_options(
                     inst.mc_version,
                     inst.loader_version.as_deref().unwrap_or("")
                 );
-                procs.set_prep_cache(resolved_cache_key, prep);
+                procs.set_prep_cache(resolved_cache_key.clone(), prep.clone());
+                save_disk_prep_cache(&meta_root, &resolved_cache_key, &prep);
+                if resolved_cache_key != initial_cache_key {
+                    procs.set_prep_cache(initial_cache_key.clone(), prep.clone());
+                    save_disk_prep_cache(&meta_root, &initial_cache_key, &prep);
+                }
                 (
                     vanilla,
                     profile,
@@ -1067,6 +1183,12 @@ pub async fn launch_instance_with_options(
         let logical_cores = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
+        let available_ram_mb = crate::system::current_available_ram_mb();
+        if should_fallback_zgc_for_low_memory(&inst.jvm_preset, inst.ram_mb, available_ram_mb) {
+            emit_launcher_log(format!(
+                "Low free RAM detected ({available_ram_mb} MB free) — switching from ZGC to fast-boot G1GC to prevent pagefile slowdown."
+            ));
+        }
         let (jvm_args, game_args) = build_launch_args_with_target(
             &inst,
             &profile,
@@ -1077,7 +1199,7 @@ pub async fn launch_instance_with_options(
             &account,
             java_rt.major_version,
             logical_cores,
-            0,
+            available_ram_mb,
             Some(&settings),
             &target,
         );
@@ -1090,7 +1212,8 @@ pub async fn launch_instance_with_options(
             effective_gpu,
         ));
 
-        let mut cmd = Command::new(&java_rt.path);
+        let launch_java = resolve_launch_java_executable(Path::new(&java_rt.path));
+        let mut cmd = Command::new(&launch_java);
         cmd.current_dir(&inst.dir_path)
             .args(&jvm_args)
             .arg(&main_class)
@@ -1684,5 +1807,63 @@ mod tests {
             1
         );
         assert_eq!(args.first().map(String::as_str), Some("-XstartOnFirstThread"));
+    }
+
+    #[test]
+    fn low_available_ram_switches_zgc_to_fast_boot_g1gc() {
+        assert!(should_fallback_zgc_for_low_memory("conquest_zgc", 6144, 2700));
+        assert!(should_fallback_zgc_for_low_memory("conquest_zgc", 4096, 4500));
+        assert!(!should_fallback_zgc_for_low_memory("conquest_zgc", 6144, 10000));
+        assert!(!should_fallback_zgc_for_low_memory("conquest_zgc", 6144, 0));
+        assert!(!should_fallback_zgc_for_low_memory("modpack_g1gc", 6144, 1000));
+    }
+
+    #[test]
+    fn disk_prep_cache_roundtrips_and_invalidates_missing_files() {
+        let dir = std::env::temp_dir().join(format!("conquest-prep-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let natives = dir.join("natives");
+        std::fs::create_dir_all(&natives).unwrap();
+        let jar = dir.join("client.jar");
+        let lib = dir.join("lib.jar");
+        let idx = dir.join("26.json");
+        std::fs::write(&jar, b"jar").unwrap();
+        std::fs::write(&lib, b"lib").unwrap();
+        std::fs::write(&idx, b"{}").unwrap();
+
+        let dummy_json = VersionJson {
+            id: "1.21.1".into(),
+            inherits_from: None,
+            main_class: Some("net.minecraft.client.main.Main".into()),
+            minecraft_arguments: None,
+            arguments: None,
+            asset_index: None,
+            assets: Some("26".into()),
+            downloads: None,
+            java_version: None,
+            libraries: vec![],
+            logging: None,
+        };
+        let prep = CachedLaunchPrep {
+            schema_version: DISK_PREP_CACHE_SCHEMA,
+            profile: dummy_json.clone(),
+            vanilla: dummy_json,
+            resolved_loader_ver: Some("0.16.10".into()),
+            classpath: vec![lib.clone(), jar.clone()],
+            natives_dir: natives.clone(),
+            client_jar: jar.clone(),
+            asset_index_path: Some(idx.clone()),
+        };
+        let key = "test|fabric|1.21.1|0.16.10";
+        save_disk_prep_cache(&dir, key, &prep);
+        let loaded = load_disk_prep_cache(&dir, key).expect("should load valid disk prep cache");
+        assert_eq!(loaded.classpath.len(), 2);
+
+        // Removing any classpath file must invalidate the cache automatically
+        std::fs::remove_file(&lib).unwrap();
+        assert!(load_disk_prep_cache(&dir, key).is_none());
+
+        clear_disk_prep_cache(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

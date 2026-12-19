@@ -310,10 +310,44 @@ fn try_handle_self_update_args() -> bool {
     }
 }
 
+const WEBVIEW2_LEAN_FLAGS: &[&str] = &[
+    "--js-flags=--max-old-space-size=96",
+    "--renderer-process-limit=3",
+    "--disable-extensions",
+    "--disable-component-update",
+    "--disable-background-networking",
+    "--disable-domain-reliability",
+    "--no-pings",
+    "--disable-features=msEdgeSidebarV2,msSmartScreenProtection,Translate,OptimizationHints,MediaRouter",
+];
+
+fn build_webview2_memory_args(existing: Option<&str>) -> String {
+    let mut out = existing.unwrap_or("").trim().to_string();
+    for flag in WEBVIEW2_LEAN_FLAGS {
+        let prefix = flag.split('=').next().unwrap_or(flag);
+        if !out.contains(prefix) {
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(flag);
+        }
+    }
+    out
+}
+
+#[cfg(windows)]
+fn configure_low_memory_webview2_env() {
+    let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
+    let merged = build_webview2_memory_args(existing.as_deref());
+    std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
+}
+
 fn main() {
     if try_handle_self_update_args() {
         return;
     }
+    #[cfg(windows)]
+    configure_low_memory_webview2_env();
     conquest_launcher_lib::run()
 }
 
@@ -399,5 +433,19 @@ mod tests {
 
         let win = resolve_self_bundle_path("windows", Some("/ignored"), Path::new(r"C:\App\Conquest Launcher.exe"));
         assert_eq!(win, PathBuf::from(r"C:\App\Conquest Launcher.exe"));
+    }
+
+    #[test]
+    fn builds_idempotent_low_memory_webview2_args() {
+        let fresh = build_webview2_memory_args(None);
+        assert!(fresh.contains("--js-flags=--max-old-space-size=96"));
+        assert!(fresh.contains("--renderer-process-limit=3"));
+        assert!(fresh.contains("--disable-extensions"));
+
+        let preserved = build_webview2_memory_args(Some("--js-flags=--max-old-space-size=128 --custom-flag"));
+        assert!(preserved.contains("--js-flags=--max-old-space-size=128"));
+        assert!(!preserved.contains("--max-old-space-size=96"));
+        assert!(preserved.contains("--custom-flag"));
+        assert!(preserved.contains("--disable-component-update"));
     }
 }
