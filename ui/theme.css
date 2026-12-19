@@ -5104,8 +5104,8 @@ body[data-theme="light"] .spotify-drawer {
   transition: background 160ms ease, border-color 160ms ease, color 160ms ease, transform 180ms ease;
 }
 .wardrobe-icon-btn:hover {
-  background: rgba(220, 38, 38, 0.18);
-  border-color: rgba(220, 38, 38, 0.55);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
   color: #ffffff;
   transform: rotate(30deg);
 }
@@ -5171,8 +5171,8 @@ body[data-theme="light"] .spotify-drawer {
   transition: transform 200ms cubic-bezier(0.34, 1.45, 0.64, 1);
 }
 .wardrobe-pill-sw[aria-checked="true"] {
-  background: #dc2626;
-  border-color: #ef4444;
+  background: var(--accent);
+  border-color: var(--accent-hover);
 }
 .wardrobe-pill-sw[aria-checked="true"] i {
   transform: translateX(15px);
@@ -5213,9 +5213,9 @@ body[data-theme="light"] .spotify-drawer {
   background: rgba(255, 255, 255, 0.06);
 }
 .wardrobe-tab.active {
-  background: #dc2626;
+  background: var(--accent);
   color: #ffffff;
-  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.38);
+  box-shadow: 0 4px 14px var(--accent-border);
 }
 .wardrobe-tab-cnt {
   font-size: 10.5px;
@@ -5234,10 +5234,10 @@ body[data-theme="light"] .spotify-drawer {
   gap: 8px;
   padding: 7px 10px;
   border-radius: 10px;
-  background: rgba(220, 38, 38, 0.14);
-  border: 1px solid rgba(220, 38, 38, 0.42);
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
   font-size: 11.5px;
-  color: #fecaca;
+  color: #ffffff;
   flex-shrink: 0;
 }
 .wardrobe-preview-bar span {
@@ -5288,7 +5288,7 @@ body[data-theme="light"] .spotify-drawer {
   color: rgba(255, 255, 255, 0.48);
 }
 .wardrobe-search-wrap:focus-within {
-  border-color: rgba(220, 38, 38, 0.7);
+  border-color: var(--accent-border);
   color: #ffffff;
 }
 .wardrobe-search-input {
@@ -5317,8 +5317,8 @@ body[data-theme="light"] .spotify-drawer {
   transition: background 150ms ease, border-color 150ms ease;
 }
 .wardrobe-fetch-btn:hover {
-  background: #dc2626;
-  border-color: #ef4444;
+  background: var(--accent);
+  border-color: var(--accent-hover);
 }
 
 .wardrobe-tools-row {
@@ -5343,8 +5343,8 @@ body[data-theme="light"] .spotify-drawer {
   transition: background 150ms ease, border-color 150ms ease;
 }
 .wardrobe-tool-btn:hover {
-  background: rgba(220, 38, 38, 0.22);
-  border-color: rgba(220, 38, 38, 0.6);
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
 }
 .wardrobe-seg-mini {
   display: inline-flex;
@@ -5384,7 +5384,7 @@ body[data-theme="light"] .spotify-drawer {
   cursor: pointer;
 }
 .wardrobe-chk-pill input {
-  accent-color: #dc2626;
+  accent-color: var(--accent);
   margin: 0;
 }
 
@@ -5456,9 +5456,9 @@ body[data-theme="light"] .spotify-drawer {
   background: rgba(255, 255, 255, 0.09);
 }
 .wardrobe-card.is-preview {
-  border-color: #dc2626;
-  background: rgba(220, 38, 38, 0.14);
-  box-shadow: 0 0 0 1px rgba(220, 38, 38, 0.35);
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 1px var(--accent-border);
 }
 .wardrobe-card-thumb {
   height: 92px;
@@ -5502,8 +5502,9 @@ body[data-theme="light"] .spotify-drawer {
   color: #86efac;
 }
 .wardrobe-pill-tag.is-preview {
-  background: rgba(220, 38, 38, 0.28);
-  color: #fecaca;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: #ffffff;
 }
 .wardrobe-del-btn {
   position: absolute;
@@ -5620,7 +5621,7 @@ body[data-theme="light"] .spotify-drawer {
   background: rgba(255, 255, 255, 0.08);
 }
 .wardrobe-pose-btn.active {
-  background: #dc2626;
+  background: var(--accent);
   color: #ffffff;
 }
 .wardrobe-pose-sep {

@@ -4386,10 +4386,12 @@ async function initOrRefreshSkinStudio(forceNetwork = false) {
       height: Math.max(320, Math.round(rect?.height || 640)),
     });
     if (window.ConquestSkinLobby?.attachLobby) {
+      const texPromise = invoke("get_minecraft_lobby_textures").catch(() => null);
       state.skinLobby = window.ConquestSkinLobby.attachLobby(
         state.skinViewer,
         stage,
-        active?.username || "Player"
+        active?.username || "Player",
+        texPromise
       );
     }
     applySkinAnimation(state.skinAnim || "idle");
@@ -4493,9 +4495,9 @@ function applySkinAnimation(mode) {
   if (mode === "pause") {
     v.animation = null;
   } else if (mode === "wave") {
-    v.animation = window.skinview3d.WaveAnimation
-      ? new window.skinview3d.WaveAnimation("right")
-      : new window.skinview3d.IdleAnimation();
+    v.animation =
+      window.ConquestSkinLobby?.createWaveAnimation?.() ||
+      new window.skinview3d.IdleAnimation();
   } else if (mode === "walk") {
     v.animation = new window.skinview3d.WalkingAnimation();
   } else if (mode === "run") {

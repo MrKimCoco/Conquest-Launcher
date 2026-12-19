@@ -944,6 +944,144 @@ pub async fn set_msa_cape(
     .await
 }
 
+const LOBBY_TEXTURE_KEYS: &[(&str, &[&str])] = &[
+    ("snow", &["assets/minecraft/textures/block/snow.png"]),
+    ("grass_snow", &["assets/minecraft/textures/block/grass_block_snow.png"]),
+    ("podzol_top", &["assets/minecraft/textures/block/podzol_top.png"]),
+    ("podzol_side", &["assets/minecraft/textures/block/podzol_side.png"]),
+    ("dirt", &["assets/minecraft/textures/block/dirt.png"]),
+    ("cobblestone", &["assets/minecraft/textures/block/cobblestone.png"]),
+    ("mossy_cobblestone", &["assets/minecraft/textures/block/mossy_cobblestone.png"]),
+    ("stone", &["assets/minecraft/textures/block/stone.png"]),
+    ("gravel", &["assets/minecraft/textures/block/gravel.png"]),
+    ("spruce_log", &["assets/minecraft/textures/block/spruce_log.png"]),
+    ("spruce_log_top", &["assets/minecraft/textures/block/spruce_log_top.png"]),
+    ("spruce_planks", &["assets/minecraft/textures/block/spruce_planks.png"]),
+    ("spruce_leaves", &["assets/minecraft/textures/block/spruce_leaves.png"]),
+    ("oak_planks", &["assets/minecraft/textures/block/oak_planks.png"]),
+    ("lantern", &["assets/minecraft/textures/block/lantern.png"]),
+    ("chain", &["assets/minecraft/textures/block/iron_chain.png", "assets/minecraft/textures/block/chain.png"]),
+    ("spruce_door_top", &["assets/minecraft/textures/block/spruce_door_top.png"]),
+    ("spruce_door_bottom", &["assets/minecraft/textures/block/spruce_door_bottom.png"]),
+    ("spruce_trapdoor", &["assets/minecraft/textures/block/spruce_trapdoor.png"]),
+    ("red_wool", &["assets/minecraft/textures/block/red_wool.png"]),
+    ("barrel_side", &["assets/minecraft/textures/block/barrel_side.png"]),
+    ("barrel_top", &["assets/minecraft/textures/block/barrel_top.png"]),
+    ("glass", &["assets/minecraft/textures/block/glass.png"]),
+    ("glowstone", &["assets/minecraft/textures/block/ochre_froglight_side.png", "assets/minecraft/textures/block/glowstone.png"]),
+    ("sweet_berry", &["assets/minecraft/textures/block/sweet_berry_bush_stage3.png"]),
+    ("stone_bricks", &["assets/minecraft/textures/block/stone_bricks.png"]),
+    ("campfire_log", &["assets/minecraft/textures/block/campfire_log.png"]),
+    ("campfire_log_lit", &["assets/minecraft/textures/block/campfire_log_lit.png"]),
+    ("campfire_fire", &["assets/minecraft/textures/block/campfire_fire.png"]),
+    ("big_smoke", &["assets/minecraft/textures/particle/big_smoke_3.png"]),
+    ("env_snow", &["assets/minecraft/textures/environment/snow.png"]),
+    ("env_clouds", &["assets/minecraft/textures/environment/clouds.png"]),
+    ("env_moon", &["assets/minecraft/textures/environment/celestial/moon/full_moon.png", "assets/minecraft/textures/environment/moon_phases.png"]),
+    ("font_ascii", &["assets/minecraft/textures/font/ascii.png"]),
+];
+
+pub fn extract_lobby_textures_from_jar(
+    jar_path: &Path,
+) -> Option<std::collections::HashMap<String, String>> {
+    use std::io::Read;
+    let file = std::fs::File::open(jar_path).ok()?;
+    let mut archive = zip::ZipArchive::new(file).ok()?;
+    let mut out = std::collections::HashMap::new();
+    for (key, candidates) in LOBBY_TEXTURE_KEYS {
+        for entry_name in *candidates {
+            if let Ok(mut entry) = archive.by_name(entry_name) {
+                let mut bytes = Vec::new();
+                if entry.read_to_end(&mut bytes).is_ok() && is_valid_png_bytes(&bytes) {
+                    out.insert((*key).to_string(), encode_png_data_url(&bytes));
+                    break;
+                }
+            }
+        }
+    }
+    if out.contains_key("snow") && out.contains_key("cobblestone") && out.contains_key("spruce_planks") {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+fn collect_candidate_minecraft_jars(storage: &Storage) -> Vec<std::path::PathBuf> {
+    let mut version_roots = Vec::new();
+    version_roots.push(storage.meta_root().join("versions"));
+    if let Ok(settings) = storage.get_settings() {
+        let custom = settings.official_minecraft_dir.trim();
+        if !custom.is_empty() {
+            let p = std::path::PathBuf::from(custom);
+            version_roots.push(p.join("versions"));
+        }
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(roaming) = dirs::data_dir() {
+        version_roots.push(roaming.join(".minecraft").join("versions"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = dirs::home_dir() {
+        version_roots.push(home.join("Library/Application Support/minecraft/versions"));
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Some(home) = dirs::home_dir() {
+        version_roots.push(home.join(".minecraft/versions"));
+    }
+
+    let mut jars: Vec<(u64, std::path::PathBuf)> = Vec::new();
+    for root in version_roots {
+        let Ok(rd) = std::fs::read_dir(&root) else { continue };
+        for ent in rd.flatten() {
+            let dir_path = ent.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let Ok(sub) = std::fs::read_dir(&dir_path) else { continue };
+            for f in sub.flatten() {
+                let p = f.path();
+                if p.extension().and_then(|e| e.to_str()).map(|s| s.eq_ignore_ascii_case("jar")).unwrap_or(false) {
+                    if let Ok(meta) = p.metadata() {
+                        if meta.len() >= 5_000_000 {
+                            let mtime = meta
+                                .modified()
+                                .ok()
+                                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            jars.push((mtime, p));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    jars.sort_by(|a, b| b.0.cmp(&a.0));
+    jars.into_iter().take(16).map(|(_, p)| p).collect()
+}
+
+pub fn get_minecraft_lobby_textures(
+    storage: &Storage,
+) -> std::collections::HashMap<String, String> {
+    let cache_path = storage.skins_meta_root().join("lobby_textures_v4.json");
+    if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+        if let Ok(cached) = serde_json::from_str::<std::collections::HashMap<String, String>>(&raw) {
+            if cached.contains_key("snow") && cached.contains_key("spruce_planks") {
+                return cached;
+            }
+        }
+    }
+    for jar in collect_candidate_minecraft_jars(storage) {
+        if let Some(map) = extract_lobby_textures_from_jar(&jar) {
+            if let Ok(json) = serde_json::to_string(&map) {
+                let _ = std::fs::write(&cache_path, json);
+            }
+            return map;
+        }
+    }
+    std::collections::HashMap::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,5 +1180,31 @@ mod tests {
             cape,
             Some("http://textures.minecraft.net/texture/cape999".into())
         );
+    }
+
+    #[test]
+    fn extracts_official_lobby_textures_from_client_jar() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("conq_mc_jar_{}.jar", uuid::Uuid::new_v4()));
+        {
+            let f = std::fs::File::create(&tmp).unwrap();
+            let mut z = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            let png = fake_png_with_dims(16, 16);
+            for path in [
+                "assets/minecraft/textures/block/snow.png",
+                "assets/minecraft/textures/block/cobblestone.png",
+                "assets/minecraft/textures/block/spruce_planks.png",
+                "assets/minecraft/textures/block/iron_chain.png",
+            ] {
+                z.start_file(path, opts).unwrap();
+                z.write_all(&png).unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let map = extract_lobby_textures_from_jar(&tmp).expect("should extract lobby textures");
+        assert!(map.get("snow").unwrap().starts_with("data:image/png;base64,"));
+        assert!(map.contains_key("chain"));
+        let _ = std::fs::remove_file(tmp);
     }
 }

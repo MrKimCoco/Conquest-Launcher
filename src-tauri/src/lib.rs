@@ -2548,6 +2548,16 @@ async fn set_msa_cape(
 }
 
 #[tauri::command]
+async fn get_minecraft_lobby_textures(
+    state: State<'_, AppState>,
+) -> AppResult<std::collections::HashMap<String, String>> {
+    let storage = state.storage.clone();
+    tokio::task::spawn_blocking(move || crate::skins::get_minecraft_lobby_textures(&storage))
+        .await
+        .map_err(|e| LauncherError::Other(e.to_string()))
+}
+
+#[tauri::command]
 async fn sync_minecraft_launcher_skins(
     state: State<'_, AppState>,
     auto_once: Option<bool>,
@@ -3665,6 +3675,7 @@ pub fn run() {
             apply_skin_to_account,
             set_msa_cape,
             sync_minecraft_launcher_skins,
+            get_minecraft_lobby_textures,
             pick_modpack_archive,
             pick_export_destination,
             add_local_content_files,

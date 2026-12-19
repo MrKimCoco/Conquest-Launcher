@@ -19,9 +19,9 @@ Prebuilt binaries for every desktop platform are published on the [GitHub Releas
 
 | Platform | Package | Notes |
 | --- | --- | --- |
-| Windows 7 SP1 to Windows 11 x64 | `ConquestLauncher-3.2.4.exe` and `-setup.exe` | Single unified binary verified for Windows 7 through Windows 11 |
-| macOS Apple Silicon and Intel | `ConquestLauncher-3.2.4-macos-universal.dmg` | Universal binary bundle |
-| Linux x64 | `ConquestLauncher-3.2.4-linux-x64.AppImage` and `.deb` | Portable AppImage and Debian package |
+| Windows 7 SP1 to Windows 11 x64 | `ConquestLauncher-3.2.5.exe` and `-setup.exe` | Single unified binary verified for Windows 7 through Windows 11 |
+| macOS Apple Silicon and Intel | `ConquestLauncher-3.2.5-macos-universal.dmg` | Universal binary bundle |
+| Linux x64 | `ConquestLauncher-3.2.5-linux-x64.AppImage` and `.deb` | Portable AppImage and Debian package |
 
 ## Features
 
@@ -80,5 +80,5 @@ A single unified `ConquestLauncher-<version>.exe` and `-setup.exe` supports **Wi
 ```powershell
 rustup toolchain install nightly-2026-12-17 --component rust-src
 ./scripts/build-win7.ps1 -NightlyToolchain nightly-2026-12-17
-python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.4.exe --verbose
+python scripts/verify_win7_pe.py dist-artifacts/ConquestLauncher-3.2.5.exe --verbose
 ```

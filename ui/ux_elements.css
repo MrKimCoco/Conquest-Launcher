@@ -15,7 +15,7 @@
   --ux-ink-3: rgba(244, 244, 246, 0.46);
   --ux-line: rgba(255, 255, 255, 0.09);
   --ux-line-2: rgba(255, 255, 255, 0.17);
-  --ux-accent: #dc2626;
+  --ux-accent: var(--accent, #dc2626);
   --ux-mint: #22c55e;
   --ux-danger: #ef4444;
   --ux-shadow: rgba(0, 0, 0, 0.45);
