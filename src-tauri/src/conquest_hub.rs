@@ -1,17 +1,32 @@
 use std::collections::HashMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
-use crate::downloader::{download_file_verified_cancellable, ProgressCallback};
+use crate::downloader::{is_cancelled, ProgressCallback};
 use crate::error::{AppResult, LauncherError};
-use crate::models::{ConquestHubInfo, DownloadProgressEvent, LauncherUpdateInfo};
+use crate::models::{
+    ConquestHubInfo, DownloadProgressEvent, LauncherUpdateInfo, RealtimeWeatherHour,
+    RealtimeWeatherResponse,
+};
 use crate::storage::Storage;
 
 const BOOTSTRAP_URL: &str = "https://www.conquestmc.top/api/public/bootstrap";
+pub const LAUNCHER_SELF_UPDATE_HEADER: &str = "X-Conquest-Launcher-Update";
+pub const LAUNCHER_SELF_UPDATE_TOKEN: &str = "conquest-self-update-v1";
+
+pub fn build_self_update_url(platform: &str) -> String {
+    format!(
+        "https://www.conquestmc.top/api/launcher/self-update?platform={}",
+        urlencoding::encode(platform)
+    )
+}
 
 #[derive(Debug, Deserialize)]
 struct WebBootstrapResp {
@@ -221,19 +236,12 @@ pub async fn check_launcher_update(
         .map(|v| is_newer_version(&current, v))
         .unwrap_or(false);
 
-    let download_url = rel.download_url.or_else(|| {
-        let rid = rel.id.as_deref()?;
-        let key = license_key.map(str::trim).filter(|k| !k.is_empty());
-        if let Some(k) = key {
-            Some(format!(
-                "https://www.conquestmc.top/api/releases/{}/download?key={}",
-                urlencoding::encode(rid),
-                urlencoding::encode(k)
-            ))
-        } else {
-            Some("https://www.conquestmc.top/#download".into())
-        }
-    });
+    let platform = current_launcher_platform();
+    let _ = license_key;
+    let download_url = rel
+        .download_url
+        .filter(|u| !u.contains("#download"))
+        .or_else(|| Some(build_self_update_url(platform)));
 
     Ok(LauncherUpdateInfo {
         current_version: current,
@@ -308,16 +316,70 @@ pub async fn download_and_launch_update(
         });
     }
 
-    download_file_verified_cancellable(
-        client,
-        trimmed,
-        &dest,
-        None,
-        None,
-        expected_sha256,
-        cancel.as_ref(),
-    )
-    .await?;
+    let mut req = client.get(trimmed).timeout(Duration::from_secs(300));
+    if trimmed.contains("/api/launcher/self-update") {
+        req = req.header(LAUNCHER_SELF_UPDATE_HEADER, LAUNCHER_SELF_UPDATE_TOKEN);
+    }
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        return Err(LauncherError::Other(format!(
+            "Update download returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let total_bytes = resp.content_length().unwrap_or(0);
+    let tmp_dest = updates_dir.join(format!("{fname}.part"));
+    let mut file = std::fs::File::create(&tmp_dest)?;
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    let mut last_pct: usize = 15;
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk_res) = stream.next().await {
+        if is_cancelled(cancel.as_ref()) {
+            drop(file);
+            let _ = std::fs::remove_file(&tmp_dest);
+            return Err(LauncherError::Cancelled);
+        }
+        let chunk = chunk_res?;
+        file.write_all(&chunk)?;
+        hasher.update(&chunk);
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if let Some(cb) = &progress {
+            let pct = if total_bytes > 0 {
+                (15.0 + (downloaded as f64 / total_bytes as f64) * 80.0).clamp(15.0, 95.0)
+            } else {
+                ((last_pct + 1).min(90)) as f64
+            };
+            let pct_int = pct.round() as usize;
+            if pct_int > last_pct {
+                last_pct = pct_int;
+                cb(DownloadProgressEvent {
+                    task_id: task_id.to_string(),
+                    stage: format!("Downloading update {raw_fname}"),
+                    completed: pct_int,
+                    total: 100,
+                    current_file: raw_fname.to_string(),
+                    percent: pct,
+                });
+            }
+        }
+    }
+    file.flush()?;
+    drop(file);
+
+    let actual_sha = hex::encode(hasher.finalize());
+    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| s.len() == 64) {
+        if !actual_sha.eq_ignore_ascii_case(expected) {
+            let _ = std::fs::remove_file(&tmp_dest);
+            return Err(LauncherError::HashMismatch {
+                file: raw_fname.to_string(),
+                expected: expected.to_string(),
+                actual: actual_sha,
+            });
+        }
+    }
+    let _ = std::fs::remove_file(&dest);
+    std::fs::rename(&tmp_dest, &dest)?;
 
     if let Some(cb) = &progress {
         cb(DownloadProgressEvent {
@@ -420,6 +482,248 @@ pub async fn download_and_launch_update(
     })
 }
 
+pub fn wmo_code_to_condition(code: u32) -> &'static str {
+    match code {
+        0 => "Clear sky",
+        1 => "Mainly clear",
+        2 => "Partly cloudy",
+        3 => "Overcast",
+        45 | 48 => "Foggy",
+        51 | 53 | 55 | 56 | 57 => "Drizzle",
+        61 | 63 | 65 | 66 | 67 | 80 | 81 | 82 => "Rain",
+        71 | 73 | 75 | 77 | 85 | 86 => "Snow",
+        95 | 96 | 99 => "Thunderstorm",
+        _ => "Partly cloudy",
+    }
+}
+
+fn parse_iso_hour(raw: &str) -> Option<f64> {
+    let t_part = raw.split('T').nth(1)?;
+    let mut segs = t_part.split(':');
+    let h = segs.next()?.parse::<f64>().ok()?;
+    let m = segs.next().and_then(|s| s.parse::<f64>().ok()).unwrap_or(0.0);
+    Some((h + m / 60.0).clamp(0.0, 23.95))
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoForecastResp {
+    current: Option<OpenMeteoCurrent>,
+    hourly: Option<OpenMeteoHourly>,
+    daily: Option<OpenMeteoDaily>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoCurrent {
+    time: Option<String>,
+    temperature_2m: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoHourly {
+    #[serde(default)]
+    time: Vec<String>,
+    #[serde(default)]
+    temperature_2m: Vec<f64>,
+    #[serde(default)]
+    weather_code: Vec<u32>,
+    #[serde(default)]
+    cloud_cover: Vec<u8>,
+    #[serde(default)]
+    precipitation_probability: Vec<Option<u8>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenMeteoDaily {
+    #[serde(default)]
+    temperature_2m_max: Vec<f64>,
+    #[serde(default)]
+    temperature_2m_min: Vec<f64>,
+    #[serde(default)]
+    sunrise: Vec<String>,
+    #[serde(default)]
+    sunset: Vec<String>,
+}
+
+fn parse_open_meteo_response(
+    city: String,
+    region: String,
+    raw: &str,
+) -> AppResult<RealtimeWeatherResponse> {
+    let parsed: OpenMeteoForecastResp = serde_json::from_str(raw)?;
+    let h = parsed
+        .hourly
+        .ok_or_else(|| LauncherError::Other("Weather payload missing hourly data".into()))?;
+    let mut hourly = Vec::with_capacity(24);
+    for idx in 0..h.time.len().min(24) {
+        let hr = parse_iso_hour(&h.time[idx]).map(|v| v.floor() as u8).unwrap_or(idx as u8);
+        let temp = h.temperature_2m.get(idx).copied().unwrap_or(20.0);
+        let code = h.weather_code.get(idx).copied().unwrap_or(0);
+        let cloud = h.cloud_cover.get(idx).copied().unwrap_or(15);
+        let precip = h.precipitation_probability.get(idx).and_then(|v| *v).unwrap_or(0);
+        hourly.push(RealtimeWeatherHour {
+            hour: hr,
+            temp_c: temp,
+            weather_code: code,
+            cloud_cover: cloud,
+            precip_prob: precip,
+            condition: wmo_code_to_condition(code).to_string(),
+        });
+    }
+    if hourly.is_empty() {
+        return Err(LauncherError::Other("Weather forecast contained zero hours".into()));
+    }
+    let current_hour = parsed
+        .current
+        .as_ref()
+        .and_then(|c| c.time.as_deref())
+        .and_then(parse_iso_hour)
+        .unwrap_or(12.0);
+    let current_temp_c = parsed
+        .current
+        .as_ref()
+        .and_then(|c| c.temperature_2m)
+        .unwrap_or_else(|| hourly[(current_hour.floor() as usize).min(hourly.len() - 1)].temp_c);
+    let high_c = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.temperature_2m_max.first().copied())
+        .unwrap_or_else(|| {
+            hourly
+                .iter()
+                .map(|x| x.temp_c)
+                .fold(f64::NEG_INFINITY, f64::max)
+        });
+    let low_c = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.temperature_2m_min.first().copied())
+        .unwrap_or_else(|| {
+            hourly
+                .iter()
+                .map(|x| x.temp_c)
+                .fold(f64::INFINITY, f64::min)
+        });
+    let sunrise_hour = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.sunrise.first())
+        .and_then(|s| parse_iso_hour(s))
+        .unwrap_or(6.0);
+    let sunset_hour = parsed
+        .daily
+        .as_ref()
+        .and_then(|d| d.sunset.first())
+        .and_then(|s| parse_iso_hour(s))
+        .unwrap_or(18.5);
+    Ok(RealtimeWeatherResponse {
+        city,
+        region,
+        current_temp_c,
+        high_c,
+        low_c,
+        current_hour,
+        sunrise_hour,
+        sunset_hour,
+        hourly,
+    })
+}
+
+pub async fn fetch_realtime_weather(
+    client: &reqwest::Client,
+    storage: &Storage,
+    city_query: Option<&str>,
+) -> AppResult<RealtimeWeatherResponse> {
+    let cleaned_query = city_query.map(str::trim).filter(|s| !s.is_empty());
+    let cache_key = format!(
+        "realtime_weather_v1:{}",
+        cleaned_query.unwrap_or("auto").to_ascii_lowercase()
+    );
+    if let Some(cached) = storage.cache_get::<RealtimeWeatherResponse>(&cache_key) {
+        if !cached.hourly.is_empty() {
+            return Ok(cached);
+        }
+    }
+
+    let (city, region, lat, lon): (String, String, f64, f64) = if let Some(q) = cleaned_query {
+        let geo_url = format!(
+            "https://geocoding-api.open-meteo.com/v1/search?name={}&count=1&language=en&format=json",
+            urlencoding::encode(q)
+        );
+        let resp = client.get(&geo_url).timeout(Duration::from_secs(7)).send().await?;
+        let val: serde_json::Value = resp.json().await?;
+        let first = val
+            .get("results")
+            .and_then(|v| v.as_array())
+            .and_then(|a| a.first())
+            .ok_or_else(|| LauncherError::NotFound(format!("City '{q}' not found")))?;
+        let name = first.get("name").and_then(|v| v.as_str()).unwrap_or(q).to_string();
+        let admin = first
+            .get("country")
+            .or_else(|| first.get("admin1"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let la = first.get("latitude").and_then(|v| v.as_f64()).unwrap_or(21.0285);
+        let lo = first.get("longitude").and_then(|v| v.as_f64()).unwrap_or(105.8542);
+        (name, admin, la, lo)
+    } else {
+        // Keyless IP geolocation (ipwho.is -> geojs.io -> Hanoi fallback)
+        let mut resolved: Option<(String, String, f64, f64)> = None;
+        if let Ok(r) = client.get("https://ipwho.is/").timeout(Duration::from_secs(5)).send().await {
+            if let Ok(v) = r.json::<serde_json::Value>().await {
+                if v.get("success").and_then(|b| b.as_bool()).unwrap_or(false) {
+                    if let (Some(la), Some(lo)) = (
+                        v.get("latitude").and_then(|x| x.as_f64()),
+                        v.get("longitude").and_then(|x| x.as_f64()),
+                    ) {
+                        let c = v.get("city").and_then(|x| x.as_str()).unwrap_or("Local").to_string();
+                        let rg = v.get("country").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        resolved = Some((c, rg, la, lo));
+                    }
+                }
+            }
+        }
+        if resolved.is_none() {
+            if let Ok(r) = client
+                .get("https://get.geojs.io/v1/ip/geo.json")
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+            {
+                if let Ok(v) = r.json::<serde_json::Value>().await {
+                    let la = v.get("latitude").and_then(|x| x.as_str()).and_then(|s| s.parse::<f64>().ok());
+                    let lo = v.get("longitude").and_then(|x| x.as_str()).and_then(|s| s.parse::<f64>().ok());
+                    if let (Some(la), Some(lo)) = (la, lo) {
+                        let c = v.get("city").and_then(|x| x.as_str()).unwrap_or("Local").to_string();
+                        let rg = v.get("country").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        resolved = Some((c, rg, la, lo));
+                    }
+                }
+            }
+        }
+        resolved.unwrap_or_else(|| ("Hanoi".into(), "Vietnam".into(), 21.0285, 105.8542))
+    };
+
+    let forecast_url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&hourly=temperature_2m,weather_code,cloud_cover,precipitation_probability&daily=temperature_2m_max,temperature_2m_min,sunrise,sunset&current=temperature_2m,weather_code,is_day&timezone=auto&forecast_days=1"
+    );
+    let resp = client
+        .get(&forecast_url)
+        .timeout(Duration::from_secs(8))
+        .send()
+        .await?;
+    if !resp.status().is_success() {
+        return Err(LauncherError::Other(format!(
+            "Weather forecast returned HTTP {}",
+            resp.status()
+        )));
+    }
+    let body = resp.text().await?;
+    let weather = parse_open_meteo_response(city, region, &body)?;
+    storage.cache_set(&cache_key, &weather, 1800);
+    Ok(weather)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +809,40 @@ mod tests {
             detect_launcher_platform_for_os("windows", Some(19045), false, None, None),
             "windows-x64"
         );
+        assert_eq!(
+            build_self_update_url("windows-x64"),
+            "https://www.conquestmc.top/api/launcher/self-update?platform=windows-x64"
+        );
+    }
+
+    #[test]
+    fn parses_open_meteo_forecast_and_wmo_conditions() {
+        assert_eq!(wmo_code_to_condition(0), "Clear sky");
+        assert_eq!(wmo_code_to_condition(63), "Rain");
+        assert_eq!(wmo_code_to_condition(95), "Thunderstorm");
+
+        let sample = r#"{
+            "current": { "time": "2026-12-19T14:30", "temperature_2m": 24.5 },
+            "hourly": {
+                "time": ["2026-12-19T00:00", "2026-12-19T01:00", "2026-12-19T14:00"],
+                "temperature_2m": [17.0, 16.5, 24.5],
+                "weather_code": [0, 2, 61],
+                "cloud_cover": [5, 40, 85],
+                "precipitation_probability": [0, 10, 75]
+            },
+            "daily": {
+                "temperature_2m_max": [26.0],
+                "temperature_2m_min": [16.0],
+                "sunrise": ["2026-12-19T06:15"],
+                "sunset": ["2026-12-19T17:30"]
+            }
+        }"#;
+        let w = parse_open_meteo_response("Hanoi".into(), "Vietnam".into(), sample).unwrap();
+        assert_eq!(w.city, "Hanoi");
+        assert_eq!(w.hourly.len(), 3);
+        assert_eq!(w.hourly[2].condition, "Rain");
+        assert_eq!(w.hourly[2].precip_prob, 75);
+        assert!((w.current_hour - 14.5).abs() < 0.01);
+        assert!((w.sunrise_hour - 6.25).abs() < 0.01);
     }
 }

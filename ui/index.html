@@ -104,7 +104,7 @@
 
         <!-- Account Chip + Popover -->
         <div class="account-trigger-wrap">
-          <button type="button" id="sidebar-account-btn" class="account-pill account-card">
+          <button type="button" id="sidebar-account-btn" class="account-pill account-card" aria-haspopup="menu" aria-expanded="false">
             <span class="head-wrap" style="flex-shrink: 0;">
               <img id="sidebar-account-head" class="player-head head-md" alt="Player Head" />
               <span id="sidebar-account-dot" class="status-dot-online hidden"></span>
@@ -515,9 +515,13 @@
                   <option value="updated" data-i18n="sortUpdated">Updated</option>
                   <option value="newest" data-i18n="sortNewest">Newest</option>
                 </select>
-                <div class="view-toggle-group">
-                  <button type="button" id="modhub-view-grid" class="btn btn-sm btn-primary" data-i18n="viewGrid">Grid</button>
-                  <button type="button" id="modhub-view-list" class="btn btn-sm btn-secondary" data-i18n="viewList">List</button>
+                <div class="u308-vs" role="group" aria-label="View">
+                  <button type="button" id="modhub-view-grid" class="u308-v" aria-pressed="true" aria-label="Grid view" title="Grid view">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>
+                  </button>
+                  <button type="button" id="modhub-view-list" class="u308-v" aria-pressed="false" aria-label="List view" title="List view">
+                    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>
+                  </button>
                 </div>
                 <span id="modhub-result-count" class="subtext" style="margin: 0; font-size: 12.5px; white-space: nowrap;">0 results</span>
               </div>
@@ -769,6 +773,7 @@
         <section id="view-browser" class="hidden">
           <div class="browser-toolbar-shell">
             <div class="actions-row" style="gap: 4px;">
+              <button type="button" id="eb-exit-btn" class="btn btn-danger btn-sm" title="Exit Browser" aria-label="Exit Browser">← Exit Browser</button>
               <button type="button" id="eb-back-btn" class="btn btn-secondary btn-sm" title="Back" aria-label="Back">←</button>
               <button type="button" id="eb-forward-btn" class="btn btn-secondary btn-sm" title="Forward" aria-label="Forward">→</button>
               <button type="button" id="eb-reload-btn" class="btn btn-secondary btn-sm" title="Reload" aria-label="Reload">↻</button>

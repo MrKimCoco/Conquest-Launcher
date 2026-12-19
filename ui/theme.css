@@ -553,7 +553,7 @@ h3 {
 
 .app-titlebar {
   position: relative;
-  z-index: 70;
+  z-index: 220;
   height: var(--header-h);
   flex-shrink: 0;
   display: flex;
@@ -2778,8 +2778,7 @@ input[type="checkbox"] {
 }
 .gallery-thumb {
   width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
+  overflow: hidden;
   border-radius: var(--radius-md);
   border: 1px solid var(--border);
   cursor: pointer;
@@ -3525,7 +3524,10 @@ input[type="checkbox"] {
 /* ===== Modals & Settings ===== */
 .modal-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--header-h);
+  left: 0;
+  right: 0;
+  bottom: 0;
   z-index: 100;
   background: rgba(5, 5, 7, 0.8);
   display: flex;

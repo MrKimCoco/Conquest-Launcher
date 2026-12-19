@@ -222,6 +222,10 @@ const state = {
 const el = (id) => document.getElementById(id);
 
 function showToast(message, kind = "ok") {
+  if (window.ConquestUX?.showToast) {
+    window.ConquestUX.showToast(message, kind);
+    return;
+  }
   const stack = el("toast-stack");
   if (!stack) return;
   const text = String(message ?? "").trim() || "Done";
@@ -354,7 +358,7 @@ function applyTranslations() {
 }
 
 function openModal(id) {
-  if (state.browserMounted) unmountEmbeddedBrowser();
+  if (state.browserMounted || state.activeView === "browser") unmountEmbeddedBrowser();
   if (state.spotify?.visible) hideSpotifyDrawer(false);
   if (id === "add-account-modal") {
     const preview = el("offline-preview-head");
@@ -1137,50 +1141,33 @@ function renderAccountUI() {
     el("sidebar-account-head").src = renderFallbackPlayerHead("Conquest");
   }
 
-  const activeArea = el("popover-active-area");
-  if (active) {
-    const head = state.headCache.get(active.id) || renderFallbackPlayerHead(active.username);
-    activeArea.innerHTML = `
-      <div class="popover-active-row">
-        <span class="head-wrap">
-          <img class="player-head head-md" data-acc-head="${escapeHtml(active.id)}" src="${head}" alt="${escapeHtml(active.username)}" />
-          <span class="status-dot-online"></span>
-        </span>
-        <div style="min-width: 0; flex: 1;">
-          <strong style="display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(active.username)}</strong>
-          <span style="font-size: 12px; color: var(--text-muted);">${escapeHtml(active.kind === "msa" ? t(state.lang, "accountMsa") : t(state.lang, "accountOffline"))}</span>
-        </div>
-      </div>`;
+  if (window.ConquestUX?.renderAccountSwitcherMenu) {
+    window.ConquestUX.renderAccountSwitcherMenu(
+      state.accounts,
+      state.headCache,
+      renderFallbackPlayerHead,
+      resolveAccountHead
+    );
   } else {
-    activeArea.innerHTML = `<div class="subtext" style="padding: 6px 8px;">${escapeHtml(t(state.lang, "noAccount"))}</div>`;
-  }
-
-  // Hide Other Accounts divider & list completely when only 0 or 1 account exists (never show "-")
-  const others = state.accounts.filter((a) => !active || a.id !== active.id);
-  const otherDivider = el("popover-other-divider");
-  const otherBox = el("popover-other-list");
-  if (others.length === 0) {
-    otherDivider.classList.add("hidden");
-    otherBox.classList.add("hidden");
-    otherBox.innerHTML = "";
-  } else {
-    otherDivider.classList.remove("hidden");
-    otherBox.classList.remove("hidden");
-    otherBox.innerHTML = others
-      .map((acc) => {
-        const head = state.headCache.get(acc.id) || renderFallbackPlayerHead(acc.username);
-        resolveAccountHead(acc);
-        return `
-          <button type="button" class="popover-acc-item" data-switch-acc="${escapeHtml(acc.id)}">
-            <img class="player-head head-md" data-acc-head="${escapeHtml(acc.id)}" src="${head}" alt="${escapeHtml(acc.username)}" />
+    const activeArea = el("popover-active-area");
+    if (activeArea) {
+      if (active) {
+        const head = state.headCache.get(active.id) || renderFallbackPlayerHead(active.username);
+        activeArea.innerHTML = `
+          <div class="popover-active-row">
+            <span class="head-wrap">
+              <img class="player-head head-md" data-acc-head="${escapeHtml(active.id)}" src="${head}" alt="${escapeHtml(active.username)}" />
+              <span class="status-dot-online"></span>
+            </span>
             <div style="min-width: 0; flex: 1;">
-              <strong style="display: block; font-size: 14px;">${escapeHtml(acc.username)}</strong>
-              <span style="font-size: 12px; color: var(--text-dim);">${escapeHtml(acc.kind === "msa" ? t(state.lang, "accountMsa") : t(state.lang, "accountOffline"))}</span>
+              <strong style="display: block; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">${escapeHtml(active.username)}</strong>
+              <span style="font-size: 12px; color: var(--text-muted);">${escapeHtml(active.kind === "msa" ? t(state.lang, "accountMsa") : t(state.lang, "accountOffline"))}</span>
             </div>
-            <span style="color: var(--text-muted);">⇄</span>
-          </button>`;
-      })
-      .join("");
+          </div>`;
+      } else {
+        activeArea.innerHTML = `<div class="subtext" style="padding: 6px 8px;">${escapeHtml(t(state.lang, "noAccount"))}</div>`;
+      }
+    }
   }
 
   const manageList = el("manage-accounts-list");
@@ -1288,31 +1275,45 @@ async function syncEmbeddedBrowserBounds() {
   if (!stage) return;
   const rect = stage.getBoundingClientRect();
   if (rect.width < 120 || rect.height < 120) return;
+  const safeTop = Math.max(112, Math.round(rect.top));
+  const safeH = Math.max(180, Math.min(Math.round(rect.height), Math.max(180, window.innerHeight - safeTop - 86)));
   try {
     await invoke("resize_in_app_browser", {
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
+      x: Math.max(0, Math.round(rect.left)),
+      y: safeTop,
       width: Math.round(rect.width),
-      height: Math.round(rect.height),
+      height: safeH,
     });
   } catch {}
 }
 
 async function mountEmbeddedBrowser(url) {
+  const seq = (state.browserMountSeq = (state.browserMountSeq || 0) + 1);
   const target = String(url || state.browserUrl || "https://modrinth.com").trim();
   state.browserUrl = target || "https://modrinth.com";
   if (el("eb-url-input")) el("eb-url-input").value = state.browserUrl;
   const stage = el("embedded-browser-stage");
-  if (!stage) return;
+  if (!stage || state.activeView !== "browser") return;
+  await new Promise((r) => requestAnimationFrame(r));
+  if (seq !== state.browserMountSeq || state.activeView !== "browser") return;
+  if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
   const rect = stage.getBoundingClientRect();
+  const safeTop = Math.max(112, Math.round(rect.top));
+  const safeW = Math.max(320, Math.round(rect.width || window.innerWidth - 32));
+  const safeH = Math.max(200, Math.min(Math.round(rect.height || window.innerHeight - safeTop - 86), Math.max(200, window.innerHeight - safeTop - 86)));
   try {
     const finalUrl = await invoke("open_in_app_browser", {
       url: state.browserUrl,
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.max(320, Math.round(rect.width)),
-      height: Math.max(240, Math.round(rect.height)),
+      x: Math.max(0, Math.round(rect.left)),
+      y: safeTop,
+      width: safeW,
+      height: safeH,
     });
+    if (seq !== state.browserMountSeq || state.activeView !== "browser") {
+      await invoke("close_in_app_browser").catch(() => {});
+      state.browserMounted = false;
+      return;
+    }
     state.browserMounted = true;
     if (finalUrl && el("eb-url-input")) {
       state.browserUrl = finalUrl;
@@ -1324,7 +1325,7 @@ async function mountEmbeddedBrowser(url) {
 }
 
 async function unmountEmbeddedBrowser() {
-  if (!state.browserMounted) return;
+  state.browserMountSeq = (state.browserMountSeq || 0) + 1;
   state.browserMounted = false;
   try {
     await invoke("close_in_app_browser");
@@ -1594,11 +1595,11 @@ function renderSidebarRecents() {
 }
 
 function setView(viewName) {
-  const prev = state.activeView;
-  state.activeView = viewName;
-  if (prev === "browser" && viewName !== "browser") {
+  if (viewName !== "browser") {
+    state.prevNonBrowserView = viewName;
     unmountEmbeddedBrowser();
   }
+  state.activeView = viewName;
   if (viewName === "browser" && state.spotify?.visible) {
     hideSpotifyDrawer(false);
   }
@@ -1937,8 +1938,8 @@ function renderCommandDeckHeroOnly(forceRebuild = false) {
       <div class="play-deck-face play-deck-front">
         <div class="play-deck-emerald-wave" aria-hidden="true"></div>
         ${
-          window.ConquestUX?.renderTreemapFrontHtml
-            ? window.ConquestUX.renderTreemapFrontHtml(inst, isBusy, counts, isHorizon, horizonLabel)
+          window.ConquestUX?.renderProfilePanelsFrontHtml
+            ? window.ConquestUX.renderProfilePanelsFrontHtml(inst, resolveInstanceIconSrc)
             : `<div class="tm-empty">${escapeHtml(inst.name)}</div>`
         }
       </div>
@@ -1970,8 +1971,7 @@ function renderCommandDeckHeroOnly(forceRebuild = false) {
         </div>
       </div>
     </div>`;
-  window.ConquestUX?.hydrateTreemapFor?.(inst.id);
-  window.ConquestUX?.bindTreemapEvents?.();
+  window.ConquestUX?.bindProfilePanels?.();
 }
 
 const RAIL_SLOT_PITCH = 72; // 64px height + 8px gap
@@ -2241,27 +2241,13 @@ function renderCommandDeck() {
   renderRadialPlaytimeChart(state.playtime);
   window.ConquestUX?.renderInsightsRow?.();
 
-  // Full-Width Mojang Patch Notes Feed
+  // Full-Width Minecraft Patch Notes Drill-Down Treemap (#152)
   const newsBox = el("home-news-list");
   if (newsBox) {
-    if (state.news.length === 0) {
+    if (window.ConquestUX?.renderPatchNotesTreemap) {
+      window.ConquestUX.renderPatchNotesTreemap(newsBox, state.news);
+    } else if (state.news.length === 0) {
       newsBox.innerHTML = `<div class="subtext">Loading Mojang patch notes...</div>`;
-    } else {
-      newsBox.innerHTML = state.news
-        .slice(0, 10)
-        .map(
-          (n) => `
-            <button type="button" class="news-feed-card" data-open-ext="${escapeHtml(n.url)}">
-              <img class="news-feed-thumb" src="${escapeHtml(n.imageUrl || "assets/conquest_title.png")}" loading="lazy" alt="" />
-              <div class="news-feed-body">
-                <span class="news-feed-cat">${escapeHtml(n.category)}</span>
-                <strong class="news-feed-title">${escapeHtml(n.title)}</strong>
-                <span class="news-feed-date">${escapeHtml(n.date)}</span>
-              </div>
-              <span class="news-feed-arrow" aria-hidden="true">↗</span>
-            </button>`
-        )
-        .join("");
     }
   }
 }
@@ -3016,8 +3002,12 @@ function renderModHubFilterUI() {
     )
     .join("");
 
-  el("modhub-view-grid").className = `btn btn-sm ${state.modhubViewMode === "grid" ? "btn-primary" : "btn-secondary"}`;
-  el("modhub-view-list").className = `btn btn-sm ${state.modhubViewMode === "list" ? "btn-primary" : "btn-secondary"}`;
+  if (window.ConquestUX?.syncModhubToggle) {
+    window.ConquestUX.syncModhubToggle(state.modhubViewMode);
+  } else {
+    el("modhub-view-grid").className = `btn btn-sm ${state.modhubViewMode === "grid" ? "btn-primary" : "btn-secondary"}`;
+    el("modhub-view-list").className = `btn btn-sm ${state.modhubViewMode === "list" ? "btn-primary" : "btn-secondary"}`;
+  }
 }
 
 async function ensureModHubInitialized() {
@@ -3287,6 +3277,10 @@ async function handleQuickInstallProject(btn) {
 }
 
 function renderPaginationBar(containerId, currentPage, totalPages, attrName, totalItems = null) {
+  if (window.ConquestUX?.renderPagination) {
+    window.ConquestUX.renderPagination(containerId, currentPage, totalPages, attrName, totalItems);
+    return;
+  }
   const container = el(containerId);
   if (!container) return;
   if (totalPages <= 1) {
@@ -5676,7 +5670,15 @@ async function boot() {
     }
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeInstanceContextMenu();
+    if (e.key === "Escape") {
+      closeInstanceContextMenu();
+      const openModals = document.querySelectorAll(".modal-backdrop:not(.hidden)");
+      const searchOpen = el("brand-search-shell")?.classList.contains("is-open");
+      const lbOpen = document.querySelector(".u061-overlay.is-open");
+      if (state.activeView === "browser" && openModals.length === 0 && !searchOpen && !lbOpen) {
+        setView(state.prevNonBrowserView || "play");
+      }
+    }
   });
   window.addEventListener("scroll", closeInstanceContextMenu, true);
 
@@ -5688,7 +5690,11 @@ async function boot() {
     const pop = el("account-popover");
     if (!pop.classList.contains("hidden") && !pop.contains(e.target) && !el("sidebar-account-btn").contains(e.target)) {
       pop.classList.add("hidden");
+      el("sidebar-account-btn")?.setAttribute("aria-expanded", "false");
       document.querySelector(".sidebar")?.classList.remove("popover-open");
+      if (state.activeView === "browser" && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+        requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
+      }
     }
     const moreWrap = el("detail-more-wrap");
     if (moreWrap && !moreWrap.contains(e.target)) {
@@ -6183,9 +6189,13 @@ async function boot() {
 
     const lightboxTrigger = e.target.closest("[data-lightbox-src]");
     if (lightboxTrigger) {
-      el("lightbox-img").src = lightboxTrigger.getAttribute("data-lightbox-src");
-      el("lightbox-caption").textContent = lightboxTrigger.getAttribute("data-lightbox-cap") || "";
-      openModal("lightbox-modal");
+      if (window.ConquestUX?.openLightboxFrom) {
+        window.ConquestUX.openLightboxFrom(lightboxTrigger);
+      } else {
+        el("lightbox-img").src = lightboxTrigger.getAttribute("data-lightbox-src");
+        el("lightbox-caption").textContent = lightboxTrigger.getAttribute("data-lightbox-cap") || "";
+        openModal("lightbox-modal");
+      }
       return;
     }
 
@@ -6550,20 +6560,29 @@ async function boot() {
     if (row) await triggerPlayInstance(row.getAttribute("data-recent-open"));
   });
 
-  // Account Switcher & Popover
+  // Account Switcher & Popover (#037)
   el("sidebar-account-btn").addEventListener("click", () => {
-    const isNowHidden = el("account-popover").classList.toggle("hidden");
-    if (!isNowHidden && state.spotify?.visible) hideSpotifyDrawer(false);
+    const pop = el("account-popover");
+    const isNowHidden = pop.classList.toggle("hidden");
+    el("sidebar-account-btn")?.setAttribute("aria-expanded", String(!isNowHidden));
+    if (!isNowHidden) {
+      if (state.spotify?.visible) hideSpotifyDrawer(false);
+      if (state.activeView === "browser") unmountEmbeddedBrowser();
+    } else if (state.activeView === "browser" && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+      requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
+    }
     document.querySelector(".sidebar")?.classList.toggle("popover-open", !isNowHidden);
   });
-  el("popover-add-account-btn").addEventListener("click", () => {
+  el("popover-add-account-btn")?.addEventListener("click", () => {
     el("account-popover").classList.add("hidden");
+    el("sidebar-account-btn")?.setAttribute("aria-expanded", "false");
     document.querySelector(".sidebar")?.classList.remove("popover-open");
     el("offline-preview-head").src = renderFallbackPlayerHead(el("offline-username-input").value || "Player");
     openModal("add-account-modal");
   });
-  el("popover-manage-accounts-btn").addEventListener("click", () => {
+  el("popover-manage-accounts-btn")?.addEventListener("click", () => {
     el("account-popover").classList.add("hidden");
+    el("sidebar-account-btn")?.setAttribute("aria-expanded", "false");
     document.querySelector(".sidebar")?.classList.remove("popover-open");
     openModal("manage-accounts-modal");
   });
@@ -6975,18 +6994,28 @@ async function boot() {
     runModHubSearch();
   });
   el("modhub-view-grid").addEventListener("click", () => {
+    if (state.modhubViewMode === "grid") return;
     state.modhubViewMode = "grid";
-    window.ConquestUX?.flipMorphContainer?.(el("discover-results"), () => {
-      renderModHubFilterUI();
-      renderModHubHits();
-    });
+    window.ConquestUX?.flipMorphContainer?.(
+      el("discover-results"),
+      () => {
+        renderModHubFilterUI();
+        renderModHubHits();
+      },
+      false
+    );
   });
   el("modhub-view-list").addEventListener("click", () => {
+    if (state.modhubViewMode === "list") return;
     state.modhubViewMode = "list";
-    window.ConquestUX?.flipMorphContainer?.(el("discover-results"), () => {
-      renderModHubFilterUI();
-      renderModHubHits();
-    });
+    window.ConquestUX?.flipMorphContainer?.(
+      el("discover-results"),
+      () => {
+        renderModHubFilterUI();
+        renderModHubHits();
+      },
+      true
+    );
   });
   el("modhub-clear-filters").addEventListener("click", () => {
     el("discover-query").value = "";
@@ -7518,6 +7547,13 @@ async function boot() {
     document.body.classList.toggle("win-maximized", Boolean(isMax));
   }
 
+  el("app-titlebar")?.addEventListener("mousedown", (e) => {
+    if (e.button !== 0 || e.detail !== 1) return;
+    if (e.target.closest("button, a, input, select, textarea, .account-popover, .downloads-popover, .brand-search-bar, .brand-search-dropdown, .spotify-titlebar-wrap")) {
+      return;
+    }
+    invoke("window_start_dragging").catch(() => {});
+  });
   el("win-min-btn").addEventListener("click", () => {
     invoke("window_minimize").catch(() => {});
   });
@@ -7655,6 +7691,7 @@ async function boot() {
   el("spotify-drawer-reload")?.addEventListener("click", () => sendSpotifyControl("reload"));
   el("spotify-drawer-home")?.addEventListener("click", () => sendSpotifyControl("home"));
   invoke("get_spotify_state").then((snap) => { if (snap) applySpotifyState(snap); }).catch(() => {});
+  el("eb-exit-btn")?.addEventListener("click", () => setView(state.prevNonBrowserView || "play"));
   el("eb-back-btn")?.addEventListener("click", () => invoke("browser_back").catch(() => {}));
   el("eb-forward-btn")?.addEventListener("click", () => invoke("browser_forward").catch(() => {}));
   el("eb-reload-btn")?.addEventListener("click", () => invoke("browser_reload").catch(() => {}));
@@ -8329,7 +8366,7 @@ async function checkLauncherUpdates(silent = false) {
 
     const autoEnabled = state.settings?.launcherAutoCheckUpdates !== false;
     const canAutoInPlace = state.autoUpdateInPlaceSupported !== false;
-    const canDirectDownload = Boolean(info.downloadUrl && !info.downloadUrl.includes("#download"));
+    const canDirectDownload = Boolean(info.downloadUrl);
     if (
       info.updateAvailable &&
       info.latestVersion &&
@@ -8359,10 +8396,6 @@ async function checkLauncherUpdates(silent = false) {
 async function installLauncherUpdate(isAuto = false) {
   const info = state.updateInfo;
   if (!info || !info.downloadUrl || state.launcherUpdating) return;
-  if (info.downloadUrl.includes("#download")) {
-    if (!isAuto) await openUrlInBrowser(info.downloadUrl);
-    return;
-  }
   state.launcherUpdating = true;
   const btn = el("about-install-update-btn");
   const cardBtn = el("update-card-action-btn");
@@ -8476,12 +8509,17 @@ function initGlobalBrandSearch() {
     bar.setAttribute("aria-hidden", "true");
     dropdown.classList.add("hidden");
     input.blur();
+    if (state.activeView === "browser" && !document.querySelector(".modal-backdrop:not(.hidden)")) {
+      requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
+    }
   };
 
   const openSearch = () => {
     el("downloads-popover")?.classList.add("hidden");
     el("account-popover")?.classList.add("hidden");
+    el("sidebar-account-btn")?.setAttribute("aria-expanded", "false");
     if (state.spotify?.visible) hideSpotifyDrawer(false);
+    if (state.activeView === "browser") unmountEmbeddedBrowser();
     isOpen = true;
     shell.classList.add("is-open");
     trigger.setAttribute("aria-expanded", "true");
@@ -8793,4 +8831,9 @@ function initGlobalBrandSearch() {
 window.state = state;
 window.triggerPlayInstance = triggerPlayInstance;
 window.renderCommandDeckHeroOnly = renderCommandDeckHeroOnly;
+window.formatDuration = formatDuration;
+window.syncPlayProfilesRailStates = syncPlayProfilesRailStates;
+window.openInstanceDetail = openInstanceDetail;
+window.reloadCoreState = reloadCoreState;
+window.openModal = openModal;
 document.addEventListener("DOMContentLoaded", boot);

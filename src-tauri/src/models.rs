@@ -749,6 +749,31 @@ pub struct InstanceSizeEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RealtimeWeatherHour {
+    pub hour: u8,
+    pub temp_c: f64,
+    pub weather_code: u32,
+    pub cloud_cover: u8,
+    pub precip_prob: u8,
+    pub condition: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RealtimeWeatherResponse {
+    pub city: String,
+    pub region: String,
+    pub current_temp_c: f64,
+    pub high_c: f64,
+    pub low_c: f64,
+    pub current_hour: f64,
+    pub sunrise_hour: f64,
+    pub sunset_hour: f64,
+    pub hourly: Vec<RealtimeWeatherHour>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StorageDeleteTarget {
     pub id: String,
     pub kind: String,

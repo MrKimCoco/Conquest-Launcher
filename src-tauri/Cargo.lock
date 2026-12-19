@@ -578,7 +578,7 @@ dependencies = [
 
 [[package]]
 name = "conquest-launcher"
-version = "3.2.2"
+version = "3.2.3"
 dependencies = [
  "base64 0.22.1",
  "chrono",

@@ -47,7 +47,7 @@ use crate::models::{
     InstanceStorageBreakdown, JavaRuntime, LauncherUpdateInfo,
     LoaderVersionEntry, McVersionEntry, MinecraftNewsItem, MsaDeviceCodePrompt, PlaytimeSummary,
     ProjectDetail, ProjectDiscussionsResponse, ProjectVersionInfo, QuickPlayUpdatedEvent,
-    ScreenshotEntry, SearchHit, SearchResponse, SkinEntry, SklauncherInstancePreview,
+    RealtimeWeatherResponse, ScreenshotEntry, SearchHit, SearchResponse, SkinEntry, SklauncherInstancePreview,
     StorageDeleteTarget, StorageLocationResult, StorageStats, UpdateInstanceRequest,
     WorldInstallResult,
 };
@@ -1950,6 +1950,15 @@ async fn pick_official_minecraft_dir(
 }
 
 #[tauri::command]
+async fn get_realtime_weather(
+    state: State<'_, AppState>,
+    city_query: Option<String>,
+) -> AppResult<RealtimeWeatherResponse> {
+    crate::conquest_hub::fetch_realtime_weather(&state.http, &state.storage, city_query.as_deref())
+        .await
+}
+
+#[tauri::command]
 async fn check_launcher_update(state: State<'_, AppState>) -> AppResult<LauncherUpdateInfo> {
     let key = state
         .storage
@@ -2887,6 +2896,36 @@ async fn open_in_external_browser(
     Ok("default".to_string())
 }
 
+fn clamp_browser_bounds(
+    main_win: &tauri::Window,
+    x: Option<f64>,
+    y: Option<f64>,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> (f64, f64, f64, f64) {
+    let phys = main_win.inner_size().ok();
+    let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
+    let win_w = phys
+        .map(|s| s.to_logical::<f64>(scale).width)
+        .unwrap_or(1340.0)
+        .max(480.0);
+    let win_h = phys
+        .map(|s| s.to_logical::<f64>(scale).height)
+        .unwrap_or(860.0)
+        .max(360.0);
+    // Hard safe zone: NEVER cover the 58px titlebar + 54px browser toolbar, OR the 86px bottom dock.
+    let safe_top = 112.0;
+    let safe_bottom = 86.0;
+    let rx = x.unwrap_or(16.0).clamp(0.0, (win_w - 240.0).max(0.0));
+    let max_y = (win_h - safe_bottom - 120.0).max(safe_top);
+    let ry = y.unwrap_or(124.0).clamp(safe_top, max_y);
+    let max_w = (win_w - rx - 8.0).max(240.0);
+    let max_h = (win_h - ry - safe_bottom).max(120.0);
+    let rw = width.unwrap_or(max_w).clamp(240.0, max_w);
+    let rh = height.unwrap_or(max_h).clamp(120.0, max_h);
+    (rx, ry, rw, rh)
+}
+
 /// Attaches the Built-in Browser directly inside the single `main` Conquest Launcher window
 /// (zero second window!) and destroys it cleanly via `close_in_app_browser` to free RAM when unused.
 #[tauri::command]
@@ -2908,21 +2947,7 @@ async fn open_in_app_browser(
         .get_window("main")
         .ok_or_else(|| LauncherError::Other("Main launcher window not found".into()))?;
 
-    let (bx, by, bw, bh) = {
-        let phys = main_win.inner_size().ok();
-        let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
-        let fallback_w = phys
-            .map(|s| s.to_logical::<f64>(scale).width)
-            .unwrap_or(1340.0);
-        let fallback_h = phys
-            .map(|s| s.to_logical::<f64>(scale).height)
-            .unwrap_or(860.0);
-        let rx = x.unwrap_or(16.0).max(0.0);
-        let ry = y.unwrap_or(124.0).max(0.0);
-        let rw = width.unwrap_or((fallback_w - rx - 16.0).max(320.0)).max(240.0);
-        let rh = height.unwrap_or((fallback_h - ry - 16.0).max(200.0)).max(160.0);
-        (rx, ry, rw, rh)
-    };
+    let (bx, by, bw, bh) = clamp_browser_bounds(&main_win, x, y, width, height);
 
     if let Some(existing) = app.get_webview(BROWSER_CONTENT_LABEL) {
         let _ = existing.set_bounds(tauri::Rect {
@@ -2989,13 +3014,15 @@ fn resize_in_app_browser(
     width: f64,
     height: f64,
 ) -> AppResult<()> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
+    if let (Some(wv), Some(main_win)) = (
+        app.get_webview(BROWSER_CONTENT_LABEL),
+        app.get_window("main"),
+    ) {
+        let (bx, by, bw, bh) =
+            clamp_browser_bounds(&main_win, Some(x), Some(y), Some(width), Some(height));
         let _ = wv.set_bounds(tauri::Rect {
-            position: tauri::Position::Logical(tauri::LogicalPosition::new(x.max(0.0), y.max(0.0))),
-            size: tauri::Size::Logical(tauri::LogicalSize::new(
-                width.max(200.0),
-                height.max(120.0),
-            )),
+            position: tauri::Position::Logical(tauri::LogicalPosition::new(bx, by)),
+            size: tauri::Size::Logical(tauri::LogicalSize::new(bw, bh)),
         });
     }
     Ok(())
@@ -3375,7 +3402,20 @@ fn window_is_maximized(window: tauri::Window) -> AppResult<bool> {
 }
 
 #[tauri::command]
-fn window_close(window: tauri::Window) -> AppResult<()> {
+fn window_start_dragging(window: tauri::Window) -> AppResult<()> {
+    window
+        .start_dragging()
+        .map_err(|e| LauncherError::Other(e.to_string()))
+}
+
+#[tauri::command]
+fn window_close(app: AppHandle, window: tauri::Window) -> AppResult<()> {
+    if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
+        let _ = bw.close();
+    }
+    if let Some(st) = app.try_state::<AppState>() {
+        shutdown_spotify_webview(&app, &st.spotify_state);
+    }
     window
         .close()
         .map_err(|e| LauncherError::Other(e.to_string()))
@@ -3602,6 +3642,7 @@ pub fn run() {
             install_horizon_runtime,
             prepare_horizon_resources,
             pick_official_minecraft_dir,
+            get_realtime_weather,
             check_launcher_update,
             download_and_install_update,
             install_curseforge_modpack,
@@ -3650,6 +3691,7 @@ pub fn run() {
             window_minimize,
             window_toggle_maximize,
             window_is_maximized,
+            window_start_dragging,
             window_close,
         ])
         .run(tauri::generate_context!())
