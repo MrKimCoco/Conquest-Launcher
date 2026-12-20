@@ -311,9 +311,7 @@ fn try_handle_self_update_args() -> bool {
 }
 
 const WEBVIEW2_LEAN_FLAGS: &[&str] = &[
-    "--in-process-gpu",
-    "--enable-low-end-device-mode",
-    "--js-flags=--max-old-space-size=80",
+    "--js-flags=--max-old-space-size=96",
     "--renderer-process-limit=2",
     "--disk-cache-size=16777216",
     "--media-cache-size=1",
@@ -454,9 +452,9 @@ mod tests {
     #[test]
     fn builds_idempotent_low_memory_webview2_args() {
         let fresh = build_webview2_memory_args(None);
-        assert!(fresh.contains("--in-process-gpu"));
-        assert!(fresh.contains("--enable-low-end-device-mode"));
-        assert!(fresh.contains("--js-flags=--max-old-space-size=80"));
+        assert!(!fresh.contains("--in-process-gpu"));
+        assert!(!fresh.contains("--enable-low-end-device-mode"));
+        assert!(fresh.contains("--js-flags=--max-old-space-size=96"));
         assert!(fresh.contains("--renderer-process-limit=2"));
         assert!(fresh.contains("--disk-cache-size=16777216"));
         assert!(fresh.contains("--media-cache-size=1"));
@@ -464,8 +462,8 @@ mod tests {
 
         let preserved = build_webview2_memory_args(Some("--js-flags=--max-old-space-size=128 --custom-flag"));
         assert!(preserved.contains("--js-flags=--max-old-space-size=128"));
-        assert!(!preserved.contains("--max-old-space-size=80"));
-        assert!(preserved.contains("--in-process-gpu"));
+        assert!(!preserved.contains("--max-old-space-size=96"));
+        assert!(preserved.contains("--renderer-process-limit=2"));
         assert!(preserved.contains("--custom-flag"));
         assert!(preserved.contains("--disable-component-update"));
     }

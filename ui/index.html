@@ -824,36 +824,6 @@
           </div>
         </section>
 
-        <!-- View 8: Zero-RAM Chromium App-Mode Web Launcher -->
-        <section id="view-browser" class="hidden">
-          <div class="browser-toolbar-shell">
-            <div class="actions-row" style="gap: 6px;">
-              <button type="button" id="eb-exit-btn" class="btn btn-secondary btn-sm" title="Back" aria-label="Back">← Back</button>
-              <span id="eb-engine-badge" class="badge badge-emerald">Zero RAM App Mode</span>
-            </div>
-            <form id="eb-url-form" class="browser-url-form">
-              <input id="eb-url-input" type="text" class="input mono" value="https://modrinth.com" placeholder="Enter website address or search query..." />
-              <button type="submit" class="btn btn-primary btn-sm">Open App Window</button>
-            </form>
-            <button type="button" id="eb-open-external-btn" class="btn btn-secondary btn-sm" title="Open in standard browser tab">Open Full Tab</button>
-          </div>
-          <div id="embedded-browser-stage" class="browser-stage" style="padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;">
-            <div style="text-align: center; max-width: 560px;">
-              <h3 style="margin: 0 0 8px 0; font-size: 18px; color: var(--text-primary);">Lightweight Web Launcher</h3>
-              <p id="eb-stage-subtitle" style="margin: 0; font-size: 13px; color: var(--text-muted); line-height: 1.55;">
-                Websites open in a clean borderless Chromium app window using your installed browser so Conquest Launcher stays under 100 MB RAM.
-              </p>
-            </div>
-            <div class="browser-quick-links" style="display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 12px; width: 100%; max-width: 580px;">
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://modrinth.com" style="height: 52px; justify-content: center;">Modrinth</button>
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.curseforge.com/minecraft" style="height: 52px; justify-content: center;">CurseForge</button>
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.conquestmc.top" style="height: 52px; justify-content: center;">ConquestMC</button>
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://minecraft.wiki" style="height: 52px; justify-content: center;">Minecraft Wiki</button>
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://github.com/horizon-rust/horizon" style="height: 52px; justify-content: center;">Horizon Rust</button>
-              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.youtube.com" style="height: 52px; justify-content: center;">YouTube</button>
-            </div>
-          </div>
-        </section>
       </main>
     </div>
 
@@ -891,10 +861,6 @@
       <button type="button" id="nav-friends-btn" class="dock-item nav-item" data-view="friends">
         <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span data-i18n="navFriends">Friends</span>
-      </button>
-      <button type="button" id="open-browser-btn" class="dock-item nav-item" data-view="browser">
-        <svg class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-        <span data-i18n="navBrowser">Browser</span>
       </button>
     </nav>
   </div>

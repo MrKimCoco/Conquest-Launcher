@@ -1324,55 +1324,22 @@ function clearActiveTask(taskId) {
   }
 }
 
-async function syncEmbeddedBrowserBounds() {
-  // Zero-RAM app-mode browser launches externally; no child webview bounds to sync.
-}
+async function syncEmbeddedBrowserBounds() {}
+async function mountEmbeddedBrowser() {}
+async function unmountEmbeddedBrowser() {}
 
-async function refreshBrowserLauncherBadge() {
-  const badge = el("eb-engine-badge");
-  const sub = el("eb-stage-subtitle");
-  if (!badge) return;
-  try {
-    const info = await invoke("detect_installed_browsers");
-    const chosen = info?.bravePath ? "Brave" : info?.chromePath ? "Chrome" : info?.edgePath ? "Edge" : "System Browser";
-    badge.textContent = `${chosen} App Mode`;
-    if (sub) {
-      sub.textContent = `Pages open cleanly in a standalone ${chosen} app window so Conquest Launcher uses zero browser RAM.`;
-    }
-  } catch {}
-}
-
-async function mountEmbeddedBrowser(url) {
-  const target = String(url || state.browserUrl || "https://modrinth.com").trim();
-  state.browserUrl = target || "https://modrinth.com";
-  state.browserMounted = false;
-  if (el("eb-url-input")) el("eb-url-input").value = state.browserUrl;
-  refreshBrowserLauncherBadge();
-}
-
-async function unmountEmbeddedBrowser() {
-  state.browserMounted = false;
-}
-
-async function launchChromiumAppWindow(url, appMode = true) {
-  const target = String(url || state.browserUrl || "https://modrinth.com").trim();
+async function openUrlInBrowser(url) {
+  const target = String(url || "").trim();
   if (!target) return;
-  state.browserUrl = target;
-  if (el("eb-url-input")) el("eb-url-input").value = target;
   try {
-    const used = await invoke("open_in_external_browser", {
+    await invoke("open_in_external_browser", {
       url: target,
       preferred: null,
-      appMode,
+      appMode: false,
     });
-    showToast(`Opened in ${used}`, "ok");
   } catch (err) {
     showToast(err, "err");
   }
-}
-
-async function openUrlInBrowser(url) {
-  await launchChromiumAppWindow(url, true);
 }
 
 // =========================================================
@@ -1605,17 +1572,10 @@ function renderSidebarRecents() {
 }
 
 function setView(viewName) {
-  if (viewName !== "browser") {
-    state.prevNonBrowserView = viewName;
-    unmountEmbeddedBrowser();
-  }
+  if (viewName === "browser") viewName = "play";
   state.activeView = viewName;
-  if (viewName === "browser" && state.spotify?.visible) {
-    hideSpotifyDrawer(false);
-  }
-  el("main-pane")?.classList.toggle("browser-active", viewName === "browser");
   el("main-pane")?.classList.toggle("skins-active", viewName === "skins");
-  for (const sec of ["view-play", "view-profiles", "view-instance-detail", "view-modhub", "view-project-detail", "view-skins", "view-friends", "view-browser"]) {
+  for (const sec of ["view-play", "view-profiles", "view-instance-detail", "view-modhub", "view-project-detail", "view-skins", "view-friends"]) {
     el(sec)?.classList.toggle("hidden", sec !== `view-${viewName}`);
   }
   for (const btn of document.querySelectorAll(".nav-item[data-view]")) {
@@ -1633,9 +1593,6 @@ function setView(viewName) {
   }
   if (viewName === "skins") initOrRefreshSkinStudio();
   if (viewName === "friends") refreshFriendsView();
-  if (viewName === "browser") {
-    requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
-  }
 }
 
 // =========================================================
@@ -2780,14 +2737,13 @@ function disposeSkinViewer() {
   }
   if (viewer) {
     try { viewer.renderPaused = true; } catch {}
-    try { viewer.renderer?.forceContextLoss?.(); } catch {}
+    // Never call forceContextLoss() — WebView2 flags lost contexts with a white sad-face box.
     try { viewer.renderer?.dispose?.(); } catch {}
     try { viewer.dispose?.(); } catch {}
-    // Replace the lost-context canvas cleanly so Chromium frees GPU memory immediately
-    // while keeping `#skin-3d-canvas` ready for a fresh WebGL context next time Skins opens.
     const oldCanvas = el("skin-3d-canvas");
     if (oldCanvas && oldCanvas.parentNode) {
       const fresh = oldCanvas.cloneNode(false);
+      fresh.removeAttribute("style");
       fresh.width = 1;
       fresh.height = 1;
       oldCanvas.parentNode.replaceChild(fresh, oldCanvas);
@@ -4461,6 +4417,21 @@ async function initOrRefreshSkinStudio(forceNetwork = false) {
   if (!state.skinViewer && window.skinview3d && canvas) {
     state.selectedSkinId = null;
     state.selectedDefaultSkinId = null;
+    canvas.addEventListener(
+      "webglcontextlost",
+      (ev) => {
+        ev.preventDefault();
+        if (state.activeView === "skins") {
+          disposeSkinViewer();
+          setTimeout(() => {
+            if (state.activeView === "skins" && !state.skinViewer) {
+              initOrRefreshSkinStudio(false);
+            }
+          }, 260);
+        }
+      },
+      { once: true }
+    );
     const rect = stage?.getBoundingClientRect();
     state.skinViewer = new window.skinview3d.SkinViewer({
       canvas,
@@ -8021,25 +7992,6 @@ async function boot() {
   });
   startExternalSpotifyPolling();
 
-  // Zero-RAM Chromium App-Mode Web Launcher
-  el("eb-exit-btn")?.addEventListener("click", () => setView(state.prevNonBrowserView || "play"));
-  el("eb-url-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const raw = (el("eb-url-input")?.value || "").trim();
-    if (!raw) return;
-    await launchChromiumAppWindow(raw, true);
-  });
-  for (const bm of document.querySelectorAll("[data-eb-bookmark]")) {
-    bm.addEventListener("click", () => {
-      const target = bm.getAttribute("data-eb-bookmark");
-      if (target) launchChromiumAppWindow(target, true);
-    });
-  }
-  el("eb-open-external-btn")?.addEventListener("click", async () => {
-    const current = (el("eb-url-input")?.value || state.browserUrl || "https://modrinth.com").trim();
-    await launchChromiumAppWindow(current, false);
-  });
-
   // Horizon Rust Engine Pills, Nightly Builds & Official Minecraft Hook
   el("new-inst-engine-pills")?.addEventListener("click", (e) => {
     const pill = e.target.closest("[data-engine]");
@@ -8794,8 +8746,7 @@ const GLOBAL_SEARCH_QUICK_NAV = [
   { key: "modhub", title: "Workshop", desc: "Browse Modrinth and CurseForge mods and modpacks", keys: "workshop mods modpacks shaders resourcepacks" },
   { key: "skins", title: "Skins", desc: "Customize 3D player skin and capes", keys: "skins cape avatar 3d" },
   { key: "friends", title: "Friends", desc: "View friends online and join servers together", keys: "friends social requests" },
-  { key: "browser", title: "Browser", desc: "Open single window built in browser", keys: "browser web modrinth curseforge" },
-  { key: "spotify", title: "Open Spotify Music", desc: "Launch Spotify player inside Conquest", keys: "spotify music listen song" },
+  { key: "spotify", title: "Open Spotify Music", desc: "Open external Spotify and sync live now playing", keys: "spotify music listen song" },
   { key: "new-profile", title: "Create New Profile", desc: "Add a new Java or Horizon Rust profile", keys: "new create profile instance" },
   { key: "ascii-prism", title: "Apply ASCII Prism Background", desc: "Switch immediately to Obsidian Prism ASCII waves", keys: "ascii prism wave background matrix" },
 ];

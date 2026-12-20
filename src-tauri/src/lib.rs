@@ -68,7 +68,6 @@ pub struct AppState {
     pub api_cache: Arc<crate::mods::ApiCache>,
     pub gpus_cache: Arc<std::sync::Mutex<Option<Vec<GpuAdapterInfo>>>>,
     pub discord_rpc: Arc<DiscordRpcManager>,
-    pub browser_url: Arc<std::sync::Mutex<String>>,
     pub spotify_state: Arc<std::sync::Mutex<SpotifyPlayerState>>,
     pub hardware: HardwareInfo,
 }
@@ -2926,9 +2925,6 @@ async fn open_in_external_browser(
     app_mode: Option<bool>,
 ) -> AppResult<String> {
     let target = normalize_browser_url(&url)?;
-    if let Ok(mut guard) = state.browser_url.lock() {
-        *guard = target.to_string();
-    }
     let pref = preferred
         .as_deref()
         .map(str::trim)
@@ -2967,15 +2963,6 @@ async fn open_in_external_browser(
         .open_url(target.as_str(), None::<&str>)
         .map_err(|e| LauncherError::Other(e.to_string()))?;
     Ok("Browser".to_string())
-}
-
-#[tauri::command]
-fn browser_get_url(state: State<'_, AppState>) -> AppResult<String> {
-    Ok(state
-        .browser_url
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_else(|_| "https://modrinth.com".into()))
 }
 
 #[tauri::command]
@@ -3118,7 +3105,6 @@ pub fn run() {
         let _ = crate::skins::auto_sync_minecraft_launcher_skins_if_changed(&storage_skin_bg);
     });
 
-    let browser_url = Arc::new(std::sync::Mutex::new("https://modrinth.com".to_string()));
     let spotify_state = Arc::new(std::sync::Mutex::new(SpotifyPlayerState::default()));
     let app_state = AppState {
         storage,
@@ -3128,7 +3114,6 @@ pub fn run() {
         api_cache,
         gpus_cache,
         discord_rpc,
-        browser_url,
         spotify_state,
         hardware,
     };
@@ -3341,7 +3326,6 @@ pub fn run() {
             open_external_url,
             detect_installed_browsers,
             open_in_external_browser,
-            browser_get_url,
             open_spotify_external,
             spotify_control,
             get_spotify_state,

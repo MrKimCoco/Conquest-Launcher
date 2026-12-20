@@ -1965,6 +1965,10 @@
       if (viewer.width !== w || viewer.height !== h) {
         viewer.setSize(w, h);
       }
+      if (viewer.canvas) {
+        viewer.canvas.style.width = "100%";
+        viewer.canvas.style.height = "100%";
+      }
       if (viewer.renderer?.setPixelRatio) {
         viewer.renderer.setPixelRatio(1);
       }

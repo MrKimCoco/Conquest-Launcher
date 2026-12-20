@@ -1,6 +1,6 @@
 [package]
 name = "conquest-launcher"
-version = "3.2.7"
+version = "3.2.8"
 description = "Conquest Launcher"
 authors = ["ConquestMC"]
 edition = "2021"
