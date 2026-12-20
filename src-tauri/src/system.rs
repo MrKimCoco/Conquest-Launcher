@@ -307,6 +307,425 @@ pub fn current_available_ram_mb() -> u64 {
     (sys.available_memory() / (1024 * 1024)).max(256)
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExternalSpotifySnapshot {
+    pub detected: bool,
+    pub playing: bool,
+    pub track: String,
+    pub artist: String,
+    pub source: String, // "desktop" | "browser" | ""
+}
+
+fn strip_browser_window_suffix(raw: &str) -> (&str, bool) {
+    let suffixes = [
+        " - Google Chrome",
+        " - Brave",
+        " - Microsoft Edge",
+        " - Microsoft\u{200b} Edge",
+        " — Mozilla Firefox",
+        " - Mozilla Firefox",
+        " - Opera",
+        " - Vivaldi",
+        " - Chromium",
+    ];
+    for suf in suffixes {
+        if let Some(prefix) = raw.strip_suffix(suf) {
+            return (prefix.trim(), true);
+        }
+    }
+    (raw.trim(), false)
+}
+
+pub fn parse_external_spotify_window_title(
+    process_name: &str,
+    raw_title: &str,
+) -> Option<ExternalSpotifySnapshot> {
+    let title = raw_title.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let proc_lower = process_name.trim().to_ascii_lowercase();
+    let proc_base = proc_lower.strip_suffix(".exe").unwrap_or(&proc_lower);
+
+    if proc_base == "spotify" {
+        if title.eq_ignore_ascii_case("spotify")
+            || title.eq_ignore_ascii_case("spotify free")
+            || title.eq_ignore_ascii_case("spotify premium")
+            || title.eq_ignore_ascii_case("advertisement")
+        {
+            return Some(ExternalSpotifySnapshot {
+                detected: true,
+                playing: false,
+                track: String::new(),
+                artist: String::new(),
+                source: "desktop".into(),
+            });
+        }
+        if let Some((artist, track)) = title.split_once(" - ") {
+            let a = artist.trim();
+            let t = track.trim();
+            if !a.is_empty() && !t.is_empty() && !a.eq_ignore_ascii_case("spotify") {
+                return Some(ExternalSpotifySnapshot {
+                    detected: true,
+                    playing: true,
+                    track: t.to_string(),
+                    artist: a.to_string(),
+                    source: "desktop".into(),
+                });
+            }
+        }
+        if title.to_ascii_lowercase().starts_with("spotify") {
+            return Some(ExternalSpotifySnapshot {
+                detected: true,
+                playing: false,
+                track: String::new(),
+                artist: String::new(),
+                source: "desktop".into(),
+            });
+        }
+        return None;
+    }
+
+    let is_browser = matches!(
+        proc_base,
+        "chrome" | "brave" | "msedge" | "firefox" | "opera" | "vivaldi" | "chromium" | "arc"
+    );
+    if !is_browser {
+        return None;
+    }
+
+    let (stripped, had_browser_suffix) = strip_browser_window_suffix(title);
+    let lower_stripped = stripped.to_ascii_lowercase();
+    if lower_stripped.starts_with("spotify \u{2013} web player")
+        || lower_stripped.starts_with("spotify - web player")
+        || lower_stripped == "spotify"
+    {
+        return Some(ExternalSpotifySnapshot {
+            detected: true,
+            playing: false,
+            track: String::new(),
+            artist: String::new(),
+            source: "browser".into(),
+        });
+    }
+
+    let (core, explicit_spotify_tag) = if let Some(p) = stripped.strip_suffix(" - Spotify") {
+        (p.trim(), true)
+    } else if let Some(p) = stripped.strip_suffix(" | Spotify") {
+        (p.trim(), true)
+    } else {
+        (stripped, false)
+    };
+
+    // Match Spotify Web Player "Track • Artist" in browser tabs (explicit Spotify tag)
+    // or standalone Chromium --app=https://open.spotify.com windows (no browser suffix).
+    if explicit_spotify_tag || (!had_browser_suffix && !core.contains(" - ")) {
+        if let Some((track, artist)) = core
+            .split_once(" \u{2022} ")
+            .or_else(|| core.split_once(" \u{00B7} "))
+        {
+            let t = track.trim();
+            let a = artist.trim();
+            if !t.is_empty() && !a.is_empty() && !t.eq_ignore_ascii_case("spotify") {
+                return Some(ExternalSpotifySnapshot {
+                    detected: true,
+                    playing: true,
+                    track: t.to_string(),
+                    artist: a.to_string(),
+                    source: "browser".into(),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+#[cfg(windows)]
+fn query_windows_process_filename(pid: u32) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+        fn QueryFullProcessImageNameW(
+            h_process: *mut core::ffi::c_void,
+            flags: u32,
+            exe_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    unsafe {
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 512];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0;
+        let _ = CloseHandle(handle);
+        if !ok || len == 0 {
+            return None;
+        }
+        let full = String::from_utf16_lossy(&buf[..len as usize]);
+        Path::new(&full)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(String::from)
+    }
+}
+
+#[cfg(windows)]
+fn enum_windows_spotify_scan() -> (ExternalSpotifySnapshot, Option<isize>) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            cb: extern "system" fn(isize, isize) -> i32,
+            lparam: isize,
+        ) -> i32;
+        fn IsWindowVisible(hwnd: isize) -> i32;
+        fn GetWindowTextLengthW(hwnd: isize) -> i32;
+        fn GetWindowTextW(hwnd: isize, lp_string: *mut u16, max_count: i32) -> i32;
+        fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
+    }
+
+    struct ScanAcc {
+        best: ExternalSpotifySnapshot,
+        desktop_hwnd: Option<isize>,
+    }
+
+    extern "system" fn callback(hwnd: isize, lparam: isize) -> i32 {
+        unsafe {
+            if IsWindowVisible(hwnd) == 0 {
+                return 1;
+            }
+            let len = GetWindowTextLengthW(hwnd);
+            if len <= 0 || len > 512 {
+                return 1;
+            }
+            let mut pid: u32 = 0;
+            let _ = GetWindowThreadProcessId(hwnd, &mut pid);
+            if pid == 0 {
+                return 1;
+            }
+            let Some(proc_name) = query_windows_process_filename(pid) else {
+                return 1;
+            };
+            let proc_lower = proc_name.to_ascii_lowercase();
+            let is_candidate = matches!(
+                proc_lower.as_str(),
+                "spotify.exe"
+                    | "chrome.exe"
+                    | "brave.exe"
+                    | "msedge.exe"
+                    | "firefox.exe"
+                    | "opera.exe"
+                    | "vivaldi.exe"
+                    | "chromium.exe"
+            );
+            if !is_candidate {
+                return 1;
+            }
+            let mut buf = vec![0u16; (len as usize) + 1];
+            let copied = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
+            if copied <= 0 {
+                return 1;
+            }
+            let title = String::from_utf16_lossy(&buf[..copied as usize]);
+            let acc = &mut *(lparam as *mut ScanAcc);
+            if proc_lower == "spotify.exe" && acc.desktop_hwnd.is_none() {
+                acc.desktop_hwnd = Some(hwnd);
+            }
+            if let Some(snap) = parse_external_spotify_window_title(&proc_name, &title) {
+                let rank = |s: &ExternalSpotifySnapshot| -> u8 {
+                    match (s.detected, s.playing, s.source.as_str()) {
+                        (true, true, "desktop") => 4,
+                        (true, true, _) => 3,
+                        (true, false, "desktop") => 2,
+                        (true, false, _) => 1,
+                        _ => 0,
+                    }
+                };
+                if rank(&snap) > rank(&acc.best) {
+                    acc.best = snap;
+                    if proc_lower == "spotify.exe" {
+                        acc.desktop_hwnd = Some(hwnd);
+                    }
+                }
+            }
+        }
+        1
+    }
+
+    let mut acc = ScanAcc {
+        best: ExternalSpotifySnapshot::default(),
+        desktop_hwnd: None,
+    };
+    unsafe {
+        let _ = EnumWindows(callback, (&mut acc as *mut ScanAcc) as isize);
+    }
+    (acc.best, acc.desktop_hwnd)
+}
+
+pub fn detect_external_spotify_now_playing() -> ExternalSpotifySnapshot {
+    #[cfg(windows)]
+    {
+        enum_windows_spotify_scan().0
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = r#"if application "Spotify" is running then
+            tell application "Spotify"
+                set st to player state as string
+                if st is "playing" or st is "paused" then
+                    return st & "|||" & (name of current track as string) & "|||" & (artist of current track as string)
+                end if
+            end tell
+        end if"#;
+        if let Ok(out) = std::process::Command::new("osascript")
+            .args(["-e", script])
+            .output()
+        {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                let mut parts = text.splitn(3, "|||");
+                if let (Some(st), Some(track), Some(artist)) =
+                    (parts.next(), parts.next(), parts.next())
+                {
+                    return ExternalSpotifySnapshot {
+                        detected: true,
+                        playing: st.eq_ignore_ascii_case("playing"),
+                        track: track.trim().to_string(),
+                        artist: artist.trim().to_string(),
+                        source: "desktop".into(),
+                    };
+                }
+            }
+        }
+        ExternalSpotifySnapshot::default()
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let status_out = std::process::Command::new("playerctl")
+            .args(["--player=spotify", "status"])
+            .output()
+            .ok();
+        if let Some(st) = status_out.filter(|o| o.status.success()) {
+            let state_str = String::from_utf8_lossy(&st.stdout).trim().to_string();
+            let playing = state_str.eq_ignore_ascii_case("playing");
+            let meta = std::process::Command::new("playerctl")
+                .args(["--player=spotify", "metadata", "--format", "{{title}}|||{{artist}}"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            let (track, artist) = meta
+                .split_once("|||")
+                .map(|(t, a)| (t.trim().to_string(), a.trim().to_string()))
+                .unwrap_or_default();
+            return ExternalSpotifySnapshot {
+                detected: true,
+                playing,
+                track,
+                artist,
+                source: "desktop".into(),
+            };
+        }
+        ExternalSpotifySnapshot::default()
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        ExternalSpotifySnapshot::default()
+    }
+}
+
+pub fn send_external_spotify_control(action: &str) -> Result<(), String> {
+    let act = action.trim();
+    if !matches!(act, "playpause" | "next" | "prev") {
+        return Err(format!("Unsupported Spotify control action: {act}"));
+    }
+
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn PostMessageW(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> i32;
+            fn keybd_event(b_vk: u8, b_scan: u8, dw_flags: u32, dw_extra_info: usize);
+        }
+        const WM_APPCOMMAND: u32 = 0x0319;
+        const KEYEVENTF_KEYUP: u32 = 0x0002;
+        let (app_cmd, vk): (isize, u8) = match act {
+            "playpause" => (14, 0xB3),
+            "next" => (11, 0xB0),
+            "prev" => (12, 0xB1),
+            _ => return Ok(()),
+        };
+        let (_, desktop_hwnd) = enum_windows_spotify_scan();
+        unsafe {
+            if let Some(hwnd) = desktop_hwnd {
+                let _ = PostMessageW(hwnd, WM_APPCOMMAND, 0, app_cmd << 16);
+            } else {
+                keybd_event(vk, 0, 0, 0);
+                keybd_event(vk, 0, KEYEVENTF_KEYUP, 0);
+            }
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let cmd = match act {
+            "playpause" => r#"tell application "Spotify" to playpause"#,
+            "next" => r#"tell application "Spotify" to next track"#,
+            "prev" => r#"tell application "Spotify" to previous track"#,
+            _ => return Ok(()),
+        };
+        let _ = std::process::Command::new("osascript").args(["-e", cmd]).status();
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let arg = match act {
+            "playpause" => "play-pause",
+            "next" => "next",
+            "prev" => "previous",
+            _ => return Ok(()),
+        };
+        let _ = std::process::Command::new("playerctl")
+            .args(["--player=spotify", arg])
+            .status();
+        Ok(())
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        Ok(())
+    }
+}
+
+pub fn find_installed_spotify_desktop_exe() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        let mut candidates = Vec::new();
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            candidates.push(PathBuf::from(appdata).join("Spotify").join("Spotify.exe"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(&local)
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("Spotify.exe"),
+            );
+            candidates.push(PathBuf::from(local).join("Spotify").join("Spotify.exe"));
+        }
+        candidates.into_iter().find(|p| p.is_file())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 pub fn recommend_for_specs_for_platform(
     logical_cores: usize,
     total_ram_mb: u64,
@@ -417,9 +836,12 @@ pub fn resolve_jvm_args_for_platform(
                 "-XX:+UseG1GC".into(),
                 format!("-XX:ParallelGCThreads={gc_threads}"),
                 "-XX:ConcGCThreads=1".into(),
+                "-XX:CICompilerCount=2".into(),
+                "-XX:+UseStringDeduplication".into(),
                 "-XX:+UnlockExperimentalVMOptions".into(),
                 "-XX:G1NewSizePercent=15".into(),
                 "-XX:G1MaxNewSizePercent=35".into(),
+                "-XX:InitiatingHeapOccupancyPercent=35".into(),
                 "-XX:MaxGCPauseMillis=65".into(),
                 "-XX:+PerfDisableSharedMem".into(),
                 "-XX:SoftRefLRUPolicyMSPerMB=50".into(),
@@ -579,6 +1001,64 @@ mod tests {
         assert!(!is_trimmable_webview_process_name("javaw.exe"));
         assert!(!is_trimmable_webview_process_name("java.exe"));
         assert!(!is_trimmable_webview_process_name("horizon-client.exe"));
+    }
+
+    #[test]
+    fn parse_external_spotify_window_title_handles_desktop_browser_and_ignores_noise() {
+        let desk = parse_external_spotify_window_title("Spotify.exe", "Daft Punk - Instant Crush")
+            .expect("desktop playing");
+        assert!(desk.detected && desk.playing);
+        assert_eq!(desk.artist, "Daft Punk");
+        assert_eq!(desk.track, "Instant Crush");
+        assert_eq!(desk.source, "desktop");
+
+        let multi_dash = parse_external_spotify_window_title(
+            "Spotify.exe",
+            "AC/DC - Back In Black - Remastered",
+        )
+        .expect("multi-dash track");
+        assert_eq!(multi_dash.artist, "AC/DC");
+        assert_eq!(multi_dash.track, "Back In Black - Remastered");
+
+        let paused = parse_external_spotify_window_title("Spotify.exe", "Spotify Free")
+            .expect("desktop paused");
+        assert!(paused.detected && !paused.playing);
+
+        let web = parse_external_spotify_window_title(
+            "brave.exe",
+            "Starboy \u{2022} The Weeknd - Spotify - Brave",
+        )
+        .expect("browser tab playing");
+        assert!(web.detected && web.playing);
+        assert_eq!(web.track, "Starboy");
+        assert_eq!(web.artist, "The Weeknd");
+        assert_eq!(web.source, "browser");
+
+        let app_mode = parse_external_spotify_window_title(
+            "chrome.exe",
+            "Blinding Lights \u{2022} The Weeknd",
+        )
+        .expect("chromium --app playing");
+        assert!(app_mode.playing);
+        assert_eq!(app_mode.track, "Blinding Lights");
+
+        // False positive guards
+        assert!(parse_external_spotify_window_title("chrome.exe", "Download Spotify - Google Chrome").is_none());
+        assert!(parse_external_spotify_window_title("notepad.exe", "Daft Punk - Instant Crush").is_none());
+    }
+
+    #[test]
+    fn low_end_and_high_end_fast_boot_flags_differentiate_cleanly() {
+        let low = resolve_jvm_args_for_platform("low_end", 21, 3072, 4, "", true);
+        assert!(low.contains(&"-Xshare:auto".to_string()));
+        assert!(low.contains(&"-XX:CICompilerCount=2".to_string()));
+        assert!(low.contains(&"-XX:+UseStringDeduplication".to_string()));
+        assert!(low.contains(&"-XX:InitiatingHeapOccupancyPercent=35".to_string()));
+
+        let high = resolve_jvm_args_for_platform("modpack_g1gc", 21, 6144, 16, "", true);
+        assert!(high.contains(&"-Xshare:auto".to_string()));
+        assert!(high.contains(&"-XX:+ParallelRefProcEnabled".to_string()));
+        assert!(!high.contains(&"-XX:CICompilerCount=2".to_string()));
     }
 
     #[test]

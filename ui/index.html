@@ -56,8 +56,8 @@
             <span>Spotify</span>
           </button>
 
-          <div id="spotify-mini-bar" class="spotify-mini-bar hidden" role="region" aria-label="Spotify Mini Player">
-            <button type="button" id="spotify-mini-toggle-btn" class="spotify-mini-main" title="Open Spotify Player">
+          <div id="spotify-mini-bar" class="spotify-mini-bar hidden" role="region" aria-label="Spotify Now Playing">
+            <button type="button" id="spotify-mini-toggle-btn" class="spotify-mini-main" title="Open Spotify">
               <span class="spotify-eq" aria-hidden="true"><i></i><i></i><i></i></span>
               <span id="spotify-mini-track" class="spotify-mini-track">Spotify Ready</span>
             </button>
@@ -71,10 +71,6 @@
               </button>
               <button type="button" id="spotify-mini-next" class="spotify-mini-btn" title="Next track" aria-label="Next track">
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M16 6h2v12h-2zm-10 12 8.5-6L6 6z"/></svg>
-              </button>
-              <span class="spotify-mini-sep" aria-hidden="true"></span>
-              <button type="button" id="spotify-mini-power-btn" class="spotify-mini-btn spotify-mini-btn-power" title="Turn off Spotify" aria-label="Turn off Spotify">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
               </button>
             </div>
           </div>
@@ -828,29 +824,34 @@
           </div>
         </section>
 
-        <!-- View 8: Single-Window Embedded Browser -->
+        <!-- View 8: Zero-RAM Chromium App-Mode Web Launcher -->
         <section id="view-browser" class="hidden">
           <div class="browser-toolbar-shell">
-            <div class="actions-row" style="gap: 4px;">
-              <button type="button" id="eb-exit-btn" class="btn btn-danger btn-sm" title="Exit Browser" aria-label="Exit Browser">← Exit Browser</button>
-              <button type="button" id="eb-back-btn" class="btn btn-secondary btn-sm" title="Back" aria-label="Back">←</button>
-              <button type="button" id="eb-forward-btn" class="btn btn-secondary btn-sm" title="Forward" aria-label="Forward">→</button>
-              <button type="button" id="eb-reload-btn" class="btn btn-secondary btn-sm" title="Reload" aria-label="Reload">↻</button>
+            <div class="actions-row" style="gap: 6px;">
+              <button type="button" id="eb-exit-btn" class="btn btn-secondary btn-sm" title="Back" aria-label="Back">← Back</button>
+              <span id="eb-engine-badge" class="badge badge-emerald">Zero RAM App Mode</span>
             </div>
             <form id="eb-url-form" class="browser-url-form">
-              <input id="eb-url-input" type="text" class="input mono" value="https://modrinth.com" placeholder="Enter URL or search..." />
-              <button type="submit" class="btn btn-primary btn-sm">Go</button>
+              <input id="eb-url-input" type="text" class="input mono" value="https://modrinth.com" placeholder="Enter website address or search query..." />
+              <button type="submit" class="btn btn-primary btn-sm">Open App Window</button>
             </form>
-            <div class="browser-quick-links">
-              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://modrinth.com">Modrinth</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://www.curseforge.com/minecraft">CurseForge</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://www.conquestmc.top">ConquestMC</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-eb-bookmark="https://github.com/horizon-rust/horizon">Horizon</button>
-            </div>
-            <button type="button" id="eb-open-external-btn" class="btn btn-secondary btn-sm" title="Open page in Brave or Chrome">Open External</button>
+            <button type="button" id="eb-open-external-btn" class="btn btn-secondary btn-sm" title="Open in standard browser tab">Open Full Tab</button>
           </div>
-          <div id="embedded-browser-stage" class="browser-stage">
-            <span>Loading embedded browser inside Conquest Launcher...</span>
+          <div id="embedded-browser-stage" class="browser-stage" style="padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px;">
+            <div style="text-align: center; max-width: 560px;">
+              <h3 style="margin: 0 0 8px 0; font-size: 18px; color: var(--text-primary);">Lightweight Web Launcher</h3>
+              <p id="eb-stage-subtitle" style="margin: 0; font-size: 13px; color: var(--text-muted); line-height: 1.55;">
+                Websites open in a clean borderless Chromium app window using your installed browser so Conquest Launcher stays under 100 MB RAM.
+              </p>
+            </div>
+            <div class="browser-quick-links" style="display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 12px; width: 100%; max-width: 580px;">
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://modrinth.com" style="height: 52px; justify-content: center;">Modrinth</button>
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.curseforge.com/minecraft" style="height: 52px; justify-content: center;">CurseForge</button>
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.conquestmc.top" style="height: 52px; justify-content: center;">ConquestMC</button>
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://minecraft.wiki" style="height: 52px; justify-content: center;">Minecraft Wiki</button>
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://github.com/horizon-rust/horizon" style="height: 52px; justify-content: center;">Horizon Rust</button>
+              <button type="button" class="btn btn-secondary" data-eb-bookmark="https://www.youtube.com" style="height: 52px; justify-content: center;">YouTube</button>
+            </div>
           </div>
         </section>
       </main>
@@ -896,39 +897,6 @@
         <span data-i18n="navBrowser">Browser</span>
       </button>
     </nav>
-
-    <!-- Slide-Over Spotify Drawer (Independent WebView2, Keeps Audio on Hide, Zero RAM on Turn Off) -->
-    <div id="spotify-drawer-layer" class="spotify-drawer-layer hidden" role="dialog" aria-label="Spotify Music Player">
-      <div id="spotify-drawer-backdrop" class="spotify-drawer-backdrop" title="Click outside to keep playing in background"></div>
-      <aside id="spotify-drawer" class="spotify-drawer">
-        <div class="spotify-drawer-head">
-          <div class="spotify-drawer-title-group">
-            <span class="spotify-drawer-badge" aria-hidden="true">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm4.58 14.42a.75.75 0 0 1-1.03.25c-2.83-1.73-6.39-2.12-10.58-1.16a.75.75 0 0 1-.34-1.46c4.59-1.05 8.53-.6 11.7 1.34a.75.75 0 0 1 .25 1.03zm1.22-2.72a.94.94 0 0 1-1.29.31c-3.24-1.99-8.18-2.57-12.01-1.41a.94.94 0 1 1-.54-1.8c4.37-1.33 9.81-.68 13.53 1.61a.94.94 0 0 1 .31 1.29zm.1-2.83c-3.88-2.31-10.29-2.52-14-1.39a1.12 1.12 0 1 1-.65-2.15c4.26-1.29 11.33-1.04 15.8 1.61a1.12 1.12 0 0 1-1.15 1.93z"/></svg>
-            </span>
-            <div class="spotify-drawer-meta">
-              <strong>Spotify</strong>
-              <span id="spotify-drawer-sub">Music plays in background when hidden</span>
-            </div>
-          </div>
-          <div class="spotify-drawer-actions">
-            <button type="button" id="spotify-drawer-back" class="btn btn-ghost btn-sm spotify-icon-btn" title="Back" aria-label="Back">←</button>
-            <button type="button" id="spotify-drawer-reload" class="btn btn-ghost btn-sm spotify-icon-btn" title="Reload" aria-label="Reload">↻</button>
-            <button type="button" id="spotify-drawer-home" class="btn btn-ghost btn-sm spotify-icon-btn" title="Spotify Home" aria-label="Spotify Home">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/></svg>
-            </button>
-            <button type="button" id="spotify-drawer-hide" class="btn btn-secondary btn-sm" title="Hide panel and keep playing">Hide</button>
-            <button type="button" id="spotify-drawer-power" class="btn btn-danger btn-sm" title="Stop music and turn off Spotify">Turn Off</button>
-          </div>
-        </div>
-        <div id="spotify-webview-stage" class="spotify-webview-stage">
-          <div class="spotify-stage-placeholder">
-            <span class="spotify-stage-spinner"></span>
-            <span>Connecting to Spotify Web Player...</span>
-          </div>
-        </div>
-      </aside>
-    </div>
   </div>
 
   <!-- Modal 1: New Profile -->
@@ -1105,7 +1073,7 @@
               <label class="toggle-switch"><input id="set-auto-check-updates" type="checkbox" checked /><span class="toggle-slider"></span></label>
             </div>
             <div class="setting-row">
-              <div class="setting-row-text"><strong>Spotify Music</strong><span>Listen to Spotify inside Conquest Launcher and turn off anytime to free memory</span></div>
+              <div class="setting-row-text"><strong>Spotify Music</strong><span>Show live music playing in external Spotify with quick controls</span></div>
               <label class="toggle-switch"><input id="set-spotify-enabled" type="checkbox" checked /><span class="toggle-slider"></span></label>
             </div>
           </div>
@@ -1593,8 +1561,6 @@
 
   <div id="toast-stack" class="toast-stack"></div>
 
-  <script src="vendor/skinview3d.bundle.js"></script>
-  <script src="skin_lobby3d.js"></script>
   <script src="ux_elements.js"></script>
   <script type="module" src="app.js"></script>
 </body>

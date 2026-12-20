@@ -443,8 +443,11 @@ function applyAppearance(cfg = {}) {
 
   const spotifyEnabled = cfg.spotifyEnabled !== false;
   el("spotify-titlebar-wrap")?.classList.toggle("hidden", !spotifyEnabled);
-  if (!spotifyEnabled && (state.spotify?.active || state.spotify?.visible)) {
-    powerOffSpotify(true);
+  if (!spotifyEnabled) {
+    stopExternalSpotifyPolling();
+    applySpotifyState({ active: false, visible: false, playing: false, track: "", artist: "" });
+  } else {
+    startExternalSpotifyPolling();
   }
 
   const dimPct = Math.min(88, Math.max(10, Number(cfg.bgDim ?? 56)));
@@ -729,10 +732,12 @@ function startAsciiMatrixBg(palette = "prism") {
     window.addEventListener("blur", () => {
       asciiBgState.windowFocused = false;
       stopAsciiMatrixLoopOnly();
+      stopExternalSpotifyPolling();
     });
     window.addEventListener("focus", () => {
       asciiBgState.windowFocused = true;
       resumeAsciiMatrixLoop();
+      startExternalSpotifyPolling();
       if (state.activeView === "instance-detail" && state.detailTab === "console") {
         refreshInstanceConsoleFromBackend().then(renderConsole).catch(() => {});
       }
@@ -740,8 +745,10 @@ function startAsciiMatrixBg(palette = "prism") {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         stopAsciiMatrixLoopOnly();
+        stopExternalSpotifyPolling();
       } else {
         resumeAsciiMatrixLoop();
+        startExternalSpotifyPolling();
       }
     });
     window.addEventListener(
@@ -1318,84 +1325,74 @@ function clearActiveTask(taskId) {
 }
 
 async function syncEmbeddedBrowserBounds() {
-  if (!state.browserMounted || state.activeView !== "browser") return;
-  const stage = el("embedded-browser-stage");
-  if (!stage) return;
-  const rect = stage.getBoundingClientRect();
-  if (rect.width < 120 || rect.height < 120) return;
-  const safeTop = Math.max(112, Math.round(rect.top));
-  const safeH = Math.max(180, Math.min(Math.round(rect.height), Math.max(180, window.innerHeight - safeTop - 86)));
+  // Zero-RAM app-mode browser launches externally; no child webview bounds to sync.
+}
+
+async function refreshBrowserLauncherBadge() {
+  const badge = el("eb-engine-badge");
+  const sub = el("eb-stage-subtitle");
+  if (!badge) return;
   try {
-    await invoke("resize_in_app_browser", {
-      x: Math.max(0, Math.round(rect.left)),
-      y: safeTop,
-      width: Math.round(rect.width),
-      height: safeH,
-    });
+    const info = await invoke("detect_installed_browsers");
+    const chosen = info?.bravePath ? "Brave" : info?.chromePath ? "Chrome" : info?.edgePath ? "Edge" : "System Browser";
+    badge.textContent = `${chosen} App Mode`;
+    if (sub) {
+      sub.textContent = `Pages open cleanly in a standalone ${chosen} app window so Conquest Launcher uses zero browser RAM.`;
+    }
   } catch {}
 }
 
 async function mountEmbeddedBrowser(url) {
-  const seq = (state.browserMountSeq = (state.browserMountSeq || 0) + 1);
   const target = String(url || state.browserUrl || "https://modrinth.com").trim();
   state.browserUrl = target || "https://modrinth.com";
+  state.browserMounted = false;
   if (el("eb-url-input")) el("eb-url-input").value = state.browserUrl;
-  const stage = el("embedded-browser-stage");
-  if (!stage || state.activeView !== "browser") return;
-  await new Promise((r) => requestAnimationFrame(r));
-  if (seq !== state.browserMountSeq || state.activeView !== "browser") return;
-  if (document.querySelector(".modal-backdrop:not(.hidden)")) return;
-  const rect = stage.getBoundingClientRect();
-  const safeTop = Math.max(112, Math.round(rect.top));
-  const safeW = Math.max(320, Math.round(rect.width || window.innerWidth - 32));
-  const safeH = Math.max(200, Math.min(Math.round(rect.height || window.innerHeight - safeTop - 86), Math.max(200, window.innerHeight - safeTop - 86)));
+  refreshBrowserLauncherBadge();
+}
+
+async function unmountEmbeddedBrowser() {
+  state.browserMounted = false;
+}
+
+async function launchChromiumAppWindow(url, appMode = true) {
+  const target = String(url || state.browserUrl || "https://modrinth.com").trim();
+  if (!target) return;
+  state.browserUrl = target;
+  if (el("eb-url-input")) el("eb-url-input").value = target;
   try {
-    const finalUrl = await invoke("open_in_app_browser", {
-      url: state.browserUrl,
-      x: Math.max(0, Math.round(rect.left)),
-      y: safeTop,
-      width: safeW,
-      height: safeH,
+    const used = await invoke("open_in_external_browser", {
+      url: target,
+      preferred: null,
+      appMode,
     });
-    if (seq !== state.browserMountSeq || state.activeView !== "browser") {
-      await invoke("close_in_app_browser").catch(() => {});
-      state.browserMounted = false;
-      return;
-    }
-    state.browserMounted = true;
-    if (finalUrl && el("eb-url-input")) {
-      state.browserUrl = finalUrl;
-      el("eb-url-input").value = finalUrl;
-    }
+    showToast(`Opened in ${used}`, "ok");
   } catch (err) {
     showToast(err, "err");
   }
 }
 
-async function unmountEmbeddedBrowser() {
-  state.browserMountSeq = (state.browserMountSeq || 0) + 1;
-  state.browserMounted = false;
-  try {
-    await invoke("close_in_app_browser");
-  } catch {}
-}
-
 async function openUrlInBrowser(url) {
-  const target = String(url || "").trim();
-  if (target) state.browserUrl = target;
-  setView("browser");
-  await mountEmbeddedBrowser(state.browserUrl);
+  await launchChromiumAppWindow(url, true);
 }
 
 // =========================================================
-// Built-in Spotify Music Drawer & Live Titlebar Mini Player
+// Zero-RAM External Spotify Now Playing Hook & Titlebar Mini Player
 // =========================================================
+
+let spotifyPollTimer = null;
+
+function isAnyGameRunningForSpotifyPoll() {
+  return (
+    (state.launchingIds && state.launchingIds.size > 0) ||
+    Object.values(state.statuses || {}).some((st) => st === "preparing" || st === "running")
+  );
+}
 
 function applySpotifyState(next) {
   if (!next || typeof next !== "object") return;
   state.spotify = {
     active: Boolean(next.active),
-    visible: Boolean(next.visible),
+    visible: false,
     playing: Boolean(next.playing),
     track: String(next.track || ""),
     artist: String(next.artist || ""),
@@ -1408,25 +1405,22 @@ function applySpotifyState(next) {
   const playIcon = el("spotify-icon-play");
   const pauseIcon = el("spotify-icon-pause");
   const playPauseBtn = el("spotify-mini-playpause");
-  const drawerSub = el("spotify-drawer-sub");
-  const layer = el("spotify-drawer-layer");
 
-  launchBtn?.classList.toggle("hidden", s.active);
-  miniBar?.classList.toggle("hidden", !s.active);
+  const showMini = s.active && state.settings?.spotifyEnabled !== false;
+  launchBtn?.classList.toggle("hidden", showMini || state.settings?.spotifyEnabled === false);
+  miniBar?.classList.toggle("hidden", !showMini);
   miniBar?.classList.toggle("is-playing", s.playing);
-  miniBar?.classList.toggle("is-drawer-open", s.visible);
-  layer?.classList.toggle("hidden", !s.visible);
 
-  const label = s.track || (s.playing ? "Playing Spotify" : "Spotify Ready");
-  const fullDesc = s.track
+  const label = s.track
     ? s.artist
-      ? `${s.track} by ${s.artist}`
+      ? `${s.track} · ${s.artist}`
       : s.track
-    : "Music plays in background when hidden";
+    : s.playing
+    ? "Playing Spotify"
+    : "Spotify Paused";
 
   if (trackEl) trackEl.textContent = label;
-  if (toggleBtn) toggleBtn.title = s.visible ? `Hide Spotify · ${fullDesc}` : `Open Spotify · ${fullDesc}`;
-  if (drawerSub) drawerSub.textContent = fullDesc;
+  if (toggleBtn) toggleBtn.title = `Open Spotify · ${label}`;
 
   playIcon?.classList.toggle("hidden", s.playing);
   pauseIcon?.classList.toggle("hidden", !s.playing);
@@ -1436,98 +1430,66 @@ function applySpotifyState(next) {
   }
 }
 
-async function syncSpotifyBounds() {
-  if (!state.spotify?.visible) return;
-  const stage = el("spotify-webview-stage");
-  if (!stage) return;
-  const rect = stage.getBoundingClientRect();
-  if (rect.width < 200 || rect.height < 160) return;
+async function pollExternalSpotifyOnce() {
+  if (state.settings?.spotifyEnabled === false) {
+    applySpotifyState({ active: false, visible: false, playing: false, track: "", artist: "" });
+    return;
+  }
   try {
-    await invoke("resize_spotify_player", {
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.round(rect.width),
-      height: Math.round(rect.height),
-    });
+    const snap = await invoke("get_spotify_state");
+    if (snap) applySpotifyState(snap);
   } catch {}
 }
+
+function stopExternalSpotifyPolling() {
+  if (spotifyPollTimer) {
+    clearInterval(spotifyPollTimer);
+    spotifyPollTimer = null;
+  }
+}
+
+function startExternalSpotifyPolling() {
+  stopExternalSpotifyPolling();
+  if (
+    state.settings?.spotifyEnabled === false ||
+    document.hidden ||
+    !asciiBgState.windowFocused ||
+    isAnyGameRunningForSpotifyPoll()
+  ) {
+    return;
+  }
+  pollExternalSpotifyOnce();
+  spotifyPollTimer = setInterval(() => {
+    if (document.hidden || !asciiBgState.windowFocused || isAnyGameRunningForSpotifyPoll()) {
+      stopExternalSpotifyPolling();
+      return;
+    }
+    pollExternalSpotifyOnce();
+  }, 2500);
+}
+
+async function syncSpotifyBounds() {}
 
 async function openSpotifyDrawer() {
   if (state.settings?.spotifyEnabled === false) {
     showToast("Enable Spotify Music in Settings first", "err");
     return;
   }
-  if (state.spotifyEmbeddedSupported === false) {
-    try {
-      await invoke("open_spotify_external");
-      showToast("Opened Spotify in your browser", "ok");
-    } catch (err) {
-      showToast(err, "err");
-    }
-    return;
-  }
-  el("downloads-popover")?.classList.add("hidden");
-  el("account-popover")?.classList.add("hidden");
-  if (state.browserMounted) unmountEmbeddedBrowser();
-
-  const layer = el("spotify-drawer-layer");
-  layer?.classList.remove("hidden");
-  await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-
-  const stage = el("spotify-webview-stage");
-  if (!stage) return;
-  const rect = stage.getBoundingClientRect();
   try {
-    const snap = await invoke("open_spotify_player", {
-      x: Math.round(rect.left),
-      y: Math.round(rect.top),
-      width: Math.max(320, Math.round(rect.width)),
-      height: Math.max(200, Math.round(rect.height)),
-    });
-    applySpotifyState(snap);
+    const target = await invoke("open_spotify_external");
+    showToast(`Opened ${target}`, "ok");
+    setTimeout(() => pollExternalSpotifyOnce(), 1500);
   } catch (err) {
-    layer?.classList.add("hidden");
     showToast(err, "err");
   }
 }
 
-async function hideSpotifyDrawer(remountBrowserIfNeeded = true) {
-  el("spotify-drawer-layer")?.classList.add("hidden");
-  try {
-    const snap = await invoke("hide_spotify_player");
-    applySpotifyState(snap);
-  } catch {
-    applySpotifyState({ ...state.spotify, visible: false });
-  }
-  if (
-    remountBrowserIfNeeded &&
-    state.activeView === "browser" &&
-    !document.querySelector(".modal-backdrop:not(.hidden)")
-  ) {
-    requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
-  }
-}
+async function hideSpotifyDrawer() {}
 
-async function powerOffSpotify(silent = false) {
-  el("spotify-drawer-layer")?.classList.add("hidden");
-  try {
-    const snap = await invoke("close_spotify_player");
-    applySpotifyState(snap);
-  } catch {
-    applySpotifyState({ active: false, visible: false, playing: false, track: "", artist: "" });
-  }
-  if (state.activeView === "browser" && !document.querySelector(".modal-backdrop:not(.hidden)")) {
-    requestAnimationFrame(() => mountEmbeddedBrowser(state.browserUrl));
-  }
-  if (!silent) showToast("Spotify turned off", "ok");
-}
+async function powerOffSpotify() {}
 
 async function sendSpotifyControl(action) {
   if (!state.spotify?.active) {
-    await openSpotifyDrawer();
-    return;
-  }
-  if (action === "playpause" && !state.spotify.playing && !state.spotify.track && !state.spotify.visible) {
     await openSpotifyDrawer();
     return;
   }
@@ -1797,6 +1759,7 @@ async function hydrateInstanceCounts(instId) {
   if (!instId) return;
   const st = state.statuses[instId] || "idle";
   if (st === "preparing" || st === "running" || state.launchingIds.has(instId)) return;
+  invoke("warm_instance_launch_cache", { instanceId: instId }).catch(() => {});
   const cached = state.instanceCounts[instId];
   if (cached && Date.now() - cached.fetchedAt < 120000) return;
   state.instanceCounts[instId] = {
@@ -2858,10 +2821,12 @@ function syncBackgroundPauseState() {
   document.body.classList.toggle("bg-paused", gameActive);
   if (gameActive) {
     stopAsciiMatrixLoopOnly();
+    stopExternalSpotifyPolling();
     if (state.skinViewer) disposeSkinViewer();
     clearTransientUiMemory();
   } else {
     resumeAsciiMatrixLoop();
+    startExternalSpotifyPolling();
   }
   window.ConquestBg?.setPaused?.(gameActive);
   window.ConquestBg?.setLowPower?.(gameActive);
@@ -4459,8 +4424,36 @@ async function saveWardrobePending() {
   }
 }
 
+let skin3dScriptsPromise = null;
+function loadClassicScriptOnce(src) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error(`Failed to load ${src}`));
+    document.head.appendChild(s);
+  });
+}
+
+function ensureSkin3dScriptsLoaded() {
+  if (window.skinview3d && window.ConquestSkinLobby) return Promise.resolve();
+  if (!skin3dScriptsPromise) {
+    skin3dScriptsPromise = loadClassicScriptOnce("vendor/skinview3d.bundle.js")
+      .then(() => loadClassicScriptOnce("skin_lobby3d.js"))
+      .catch((err) => {
+        skin3dScriptsPromise = null;
+        throw err;
+      });
+  }
+  return skin3dScriptsPromise;
+}
+
 async function initOrRefreshSkinStudio(forceNetwork = false) {
   const seq = ++state.skinSyncSeq;
+  try {
+    await ensureSkin3dScriptsLoaded();
+  } catch {}
+  if (seq !== state.skinSyncSeq) return;
   const canvas = el("skin-3d-canvas");
   const stage = el("skin-3d-stage");
   const active = state.accounts.find((a) => a.active) || state.accounts[0];
@@ -8011,12 +8004,9 @@ async function boot() {
     }).catch(() => {});
   }
 
-  // Built-in Spotify Drawer & Mini Player Controls
+  // External Spotify Now Playing Hook & Mini Player Controls (0 MB embedded WebView)
   el("spotify-launch-btn")?.addEventListener("click", () => openSpotifyDrawer());
-  el("spotify-mini-toggle-btn")?.addEventListener("click", () => {
-    if (state.spotify?.visible) hideSpotifyDrawer();
-    else openSpotifyDrawer();
-  });
+  el("spotify-mini-toggle-btn")?.addEventListener("click", () => openSpotifyDrawer());
   el("spotify-mini-prev")?.addEventListener("click", (e) => {
     e.stopPropagation();
     sendSpotifyControl("prev");
@@ -8029,49 +8019,25 @@ async function boot() {
     e.stopPropagation();
     sendSpotifyControl("next");
   });
-  el("spotify-mini-power-btn")?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    powerOffSpotify();
-  });
-  el("spotify-drawer-backdrop")?.addEventListener("click", () => hideSpotifyDrawer());
-  el("spotify-drawer-hide")?.addEventListener("click", () => hideSpotifyDrawer());
-  el("spotify-drawer-power")?.addEventListener("click", () => powerOffSpotify());
-  el("spotify-drawer-back")?.addEventListener("click", () => sendSpotifyControl("back"));
-  el("spotify-drawer-reload")?.addEventListener("click", () => sendSpotifyControl("reload"));
-  el("spotify-drawer-home")?.addEventListener("click", () => sendSpotifyControl("home"));
-  invoke("get_spotify_state").then((snap) => { if (snap) applySpotifyState(snap); }).catch(() => {});
+  startExternalSpotifyPolling();
+
+  // Zero-RAM Chromium App-Mode Web Launcher
   el("eb-exit-btn")?.addEventListener("click", () => setView(state.prevNonBrowserView || "play"));
-  el("eb-back-btn")?.addEventListener("click", () => invoke("browser_back").catch(() => {}));
-  el("eb-forward-btn")?.addEventListener("click", () => invoke("browser_forward").catch(() => {}));
-  el("eb-reload-btn")?.addEventListener("click", () => invoke("browser_reload").catch(() => {}));
   el("eb-url-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const raw = (el("eb-url-input")?.value || "").trim();
     if (!raw) return;
-    try {
-      const navigated = await invoke("browser_navigate", { url: raw });
-      if (navigated) {
-        state.browserUrl = navigated;
-        el("eb-url-input").value = navigated;
-      }
-    } catch (err) {
-      showToast(err, "err");
-    }
+    await launchChromiumAppWindow(raw, true);
   });
   for (const bm of document.querySelectorAll("[data-eb-bookmark]")) {
     bm.addEventListener("click", () => {
       const target = bm.getAttribute("data-eb-bookmark");
-      if (target) mountEmbeddedBrowser(target);
+      if (target) launchChromiumAppWindow(target, true);
     });
   }
   el("eb-open-external-btn")?.addEventListener("click", async () => {
-    try {
-      const current = (el("eb-url-input")?.value || state.browserUrl || "https://modrinth.com").trim();
-      const used = await invoke("open_in_external_browser", { url: current, preferred: null });
-      showToast(`Opened in ${used}`, "ok");
-    } catch (err) {
-      showToast(err, "err");
-    }
+    const current = (el("eb-url-input")?.value || state.browserUrl || "https://modrinth.com").trim();
+    await launchChromiumAppWindow(current, false);
   });
 
   // Horizon Rust Engine Pills, Nightly Builds & Official Minecraft Hook

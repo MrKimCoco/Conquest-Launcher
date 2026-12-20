@@ -130,6 +130,8 @@ pub fn resolve_launch_java_executable(java_path: &Path) -> PathBuf {
     java_path.to_path_buf()
 }
 
+pub const WINDOWS_LAUNCH_CREATION_FLAGS: u32 = 0x0800_0000 | 0x0000_8000;
+
 pub fn should_fallback_zgc_for_low_memory(
     jvm_preset: &str,
     ram_mb: u32,
@@ -138,6 +140,37 @@ pub fn should_fallback_zgc_for_low_memory(
     jvm_preset.trim().eq_ignore_ascii_case("conquest_zgc")
         && available_ram_mb > 0
         && available_ram_mb < (ram_mb as u64).saturating_add(1536)
+}
+
+/// Non-blocking pre-warm called when an instance is selected on the Play deck:
+/// hydrates the in-memory prep cache from disk so clicking Play spawns Java in < 10 ms.
+pub fn warm_launch_prep_cache(
+    storage: &Storage,
+    procs: &ProcessManager,
+    instance_id: &str,
+) -> bool {
+    let Ok(Some(inst)) = storage.get_instance(instance_id) else {
+        return false;
+    };
+    if inst.engine.eq_ignore_ascii_case("horizon") {
+        return false;
+    }
+    let meta_root = storage.meta_root();
+    let key = format!(
+        "{}|{}|{}|{}",
+        meta_root.display(),
+        inst.loader,
+        inst.mc_version,
+        inst.loader_version.as_deref().unwrap_or("")
+    );
+    if procs.get_prep_cache(&key).is_some_and(|c| is_valid_cached_prep(&c)) {
+        return true;
+    }
+    if let Some(disk) = load_disk_prep_cache(&meta_root, &key) {
+        procs.set_prep_cache(key, disk);
+        return true;
+    }
+    false
 }
 
 pub struct ProcessManager {
@@ -1056,7 +1089,11 @@ pub async fn launch_instance_with_options(
                 .await?;
                 let effective_gpu =
                     resolve_effective_gpu_mode(inst.gpu_preference.as_deref(), &settings);
-                let _ = apply_windows_gpu_preference(Path::new(&java_rt.path), effective_gpu);
+                let gpu_java = resolve_launch_java_executable(Path::new(&java_rt.path));
+                let gpu_mode = effective_gpu.to_string();
+                tokio::task::spawn_blocking(move || {
+                    let _ = apply_windows_gpu_preference(&gpu_java, &gpu_mode);
+                });
                 emit_launcher_log(format!(
                     "Preparing Minecraft {} ({}) with Java {} (fast cache)...",
                     inst.mc_version, inst.loader, java_rt.major_version
@@ -1093,7 +1130,11 @@ pub async fn launch_instance_with_options(
 
                 let effective_gpu =
                     resolve_effective_gpu_mode(inst.gpu_preference.as_deref(), &settings);
-                let _ = apply_windows_gpu_preference(Path::new(&java_rt.path), effective_gpu);
+                let gpu_java = resolve_launch_java_executable(Path::new(&java_rt.path));
+                let gpu_mode = effective_gpu.to_string();
+                tokio::task::spawn_blocking(move || {
+                    let _ = apply_windows_gpu_preference(&gpu_java, &gpu_mode);
+                });
 
                 emit_launcher_log(format!(
                     "Preparing Minecraft {} ({}) with Java {}...",
@@ -1224,7 +1265,7 @@ pub async fn launch_instance_with_options(
 
         #[cfg(windows)]
         {
-            cmd.creation_flags(0x0800_0000);
+            cmd.creation_flags(WINDOWS_LAUNCH_CREATION_FLAGS);
         }
 
         let mut child = cmd.spawn()?;
@@ -1865,5 +1906,11 @@ mod tests {
 
         clear_disk_prep_cache(&dir);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn windows_launch_flags_enable_no_window_and_above_normal_priority() {
+        assert_ne!(WINDOWS_LAUNCH_CREATION_FLAGS & 0x0800_0000, 0);
+        assert_ne!(WINDOWS_LAUNCH_CREATION_FLAGS & 0x0000_8000, 0);
     }
 }

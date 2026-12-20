@@ -168,7 +168,7 @@ async fn get_bootstrap_state(state: State<'_, AppState>) -> AppResult<BootstrapS
         instances: state.storage.list_instances()?,
         runtimes: state.storage.list_java_runtimes()?,
         statuses: state.procs.all_statuses(),
-        spotify_embedded_supported: cfg!(windows),
+        spotify_embedded_supported: false,
         auto_update_in_place_supported: cfg!(windows)
             || (cfg!(target_os = "linux")
                 && std::env::var("APPIMAGE")
@@ -186,7 +186,11 @@ async fn update_settings(
 ) -> AppResult<AppSettings> {
     let saved = state.storage.save_settings(&settings)?;
     if !saved.spotify_enabled {
-        shutdown_spotify_webview(&app, &state.spotify_state);
+        let reset = SpotifyPlayerState::default();
+        if let Ok(mut guard) = state.spotify_state.lock() {
+            *guard = reset.clone();
+        }
+        let _ = app.emit("spotify-state-changed", reset);
     }
     let _ = crate::gpu::set_windows_startup(saved.open_on_startup);
     let rpc = state.discord_rpc.clone();
@@ -1511,18 +1515,7 @@ fn spawn_memory_trim_deferred(delay_ms: u64) {
     });
 }
 
-fn release_idle_webviews_and_trim(app: &AppHandle, state: &AppState) {
-    if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        let _ = bw.close();
-    }
-    let spotify_playing = state
-        .spotify_state
-        .lock()
-        .map(|g| g.playing)
-        .unwrap_or(false);
-    if !spotify_playing && app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some() {
-        shutdown_spotify_webview(app, &state.spotify_state);
-    }
+fn release_idle_webviews_and_trim(_app: &AppHandle, _state: &AppState) {
     spawn_memory_trim_deferred(0);
     spawn_memory_trim_deferred(1500);
 }
@@ -1602,6 +1595,21 @@ fn make_launch_callbacks(
 #[tauri::command]
 fn trim_launcher_memory() {
     spawn_memory_trim_deferred(200);
+}
+
+#[tauri::command]
+async fn warm_instance_launch_cache(
+    state: State<'_, AppState>,
+    instance_id: String,
+) -> AppResult<bool> {
+    let storage = state.storage.clone();
+    let procs = state.procs.clone();
+    let warmed = tokio::task::spawn_blocking(move || {
+        crate::process::warm_launch_prep_cache(&storage, &procs, &instance_id)
+    })
+    .await
+    .unwrap_or(false);
+    Ok(warmed)
 }
 
 #[tauri::command]
@@ -2053,10 +2061,6 @@ async fn download_and_install_update(
     let should_exit = outcome.should_exit;
     if should_exit {
         state.discord_rpc.clear();
-        if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
-            let _ = bw.close();
-        }
-        shutdown_spotify_webview(&app, &state.spotify_state);
         if let Some(win) = app.get_window("main") {
             let _ = win.hide();
         }
@@ -2721,8 +2725,6 @@ async fn open_folder_in_os(app: AppHandle, path: String) -> AppResult<()> {
     Ok(())
 }
 
-const BROWSER_CONTENT_LABEL: &str = "browser-content";
-const SPOTIFY_WEBVIEW_LABEL: &str = "spotify-player";
 const SPOTIFY_HOME_URL: &str = "https://open.spotify.com";
 
 pub fn parse_spotify_document_title(raw_title: &str) -> Option<(String, String)> {
@@ -2741,19 +2743,12 @@ pub fn parse_spotify_document_title(raw_title: &str) -> Option<(String, String)>
     Some((track.to_string(), artist.to_string()))
 }
 
-fn shutdown_spotify_webview(
-    app: &AppHandle,
-    spotify_state: &Arc<std::sync::Mutex<SpotifyPlayerState>>,
-) -> SpotifyPlayerState {
-    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
-        let _ = wv.close();
+pub fn build_external_browser_args(url: &str, app_mode: bool) -> Vec<String> {
+    if app_mode {
+        vec![format!("--app={url}")]
+    } else {
+        vec![url.to_string()]
     }
-    let reset = SpotifyPlayerState::default();
-    if let Ok(mut guard) = spotify_state.lock() {
-        *guard = reset.clone();
-    }
-    let _ = app.emit("spotify-state-changed", reset.clone());
-    reset
 }
 
 pub fn normalize_browser_url(raw: &str) -> AppResult<tauri::Url> {
@@ -2894,6 +2889,14 @@ async fn open_spotify_external(app: AppHandle, state: State<'_, AppState>) -> Ap
             "Spotify Music is disabled in Settings".into(),
         ));
     }
+    #[cfg(windows)]
+    {
+        if let Some(exe) = crate::system::find_installed_spotify_desktop_exe() {
+            if std::process::Command::new(&exe).spawn().is_ok() {
+                return Ok("Spotify Desktop".to_string());
+            }
+        }
+    }
     #[cfg(target_os = "macos")]
     {
         if Path::new("/Applications/Spotify.app").exists()
@@ -2902,10 +2905,16 @@ async fn open_spotify_external(app: AppHandle, state: State<'_, AppState>) -> Ap
                 .spawn()
                 .is_ok()
         {
-            return Ok("app".to_string());
+            return Ok("Spotify App".to_string());
         }
     }
-    open_in_external_browser(app, state, SPOTIFY_HOME_URL.to_string(), None).await
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if std::process::Command::new("spotify").spawn().is_ok() {
+            return Ok("Spotify".to_string());
+        }
+    }
+    open_in_external_browser(app, state, SPOTIFY_HOME_URL.to_string(), None, Some(true)).await
 }
 
 #[tauri::command]
@@ -2914,8 +2923,12 @@ async fn open_in_external_browser(
     state: State<'_, AppState>,
     url: String,
     preferred: Option<String>,
+    app_mode: Option<bool>,
 ) -> AppResult<String> {
     let target = normalize_browser_url(&url)?;
+    if let Ok(mut guard) = state.browser_url.lock() {
+        *guard = target.to_string();
+    }
     let pref = preferred
         .as_deref()
         .map(str::trim)
@@ -2928,19 +2941,23 @@ async fn open_in_external_browser(
                 .map(|s| s.preferred_browser)
                 .unwrap_or_else(|_| "auto".into())
         });
-    let (brave, chrome, _edge) = find_installed_browser_paths();
+    let (brave, chrome, edge) = find_installed_browser_paths();
     let chosen: Option<(&str, String)> = match pref.as_str() {
-        "brave" => brave.map(|p| ("brave", p)),
-        "chrome" => chrome.map(|p| ("chrome", p)),
+        "brave" => brave.map(|p| ("Brave", p)),
+        "chrome" => chrome.map(|p| ("Chrome", p)),
+        "edge" => edge.map(|p| ("Edge", p)),
         "auto" => brave
-            .map(|p| ("brave", p))
-            .or_else(|| chrome.map(|p| ("chrome", p))),
+            .map(|p| ("Brave", p))
+            .or_else(|| chrome.map(|p| ("Chrome", p)))
+            .or_else(|| edge.map(|p| ("Edge", p))),
         _ => None,
     };
 
+    let use_app_mode = app_mode.unwrap_or(true);
     if let Some((label, exe)) = chosen {
+        let launch_args = build_external_browser_args(target.as_str(), use_app_mode);
         std::process::Command::new(&exe)
-            .arg(target.as_str())
+            .args(&launch_args)
             .spawn()
             .map_err(|e| LauncherError::Other(format!("Failed to launch {label}: {e}")))?;
         return Ok(label.to_string());
@@ -2949,204 +2966,11 @@ async fn open_in_external_browser(
     app.opener()
         .open_url(target.as_str(), None::<&str>)
         .map_err(|e| LauncherError::Other(e.to_string()))?;
-    Ok("default".to_string())
-}
-
-fn clamp_browser_bounds(
-    main_win: &tauri::Window,
-    x: Option<f64>,
-    y: Option<f64>,
-    width: Option<f64>,
-    height: Option<f64>,
-) -> (f64, f64, f64, f64) {
-    let phys = main_win.inner_size().ok();
-    let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
-    let win_w = phys
-        .map(|s| s.to_logical::<f64>(scale).width)
-        .unwrap_or(1340.0)
-        .max(480.0);
-    let win_h = phys
-        .map(|s| s.to_logical::<f64>(scale).height)
-        .unwrap_or(860.0)
-        .max(360.0);
-    // Hard safe zone: NEVER cover the 58px titlebar + 54px browser toolbar, OR the 86px bottom dock.
-    let safe_top = 112.0;
-    let safe_bottom = 86.0;
-    let rx = x.unwrap_or(16.0).clamp(0.0, (win_w - 240.0).max(0.0));
-    let max_y = (win_h - safe_bottom - 120.0).max(safe_top);
-    let ry = y.unwrap_or(124.0).clamp(safe_top, max_y);
-    let max_w = (win_w - rx - 8.0).max(240.0);
-    let max_h = (win_h - ry - safe_bottom).max(120.0);
-    let rw = width.unwrap_or(max_w).clamp(240.0, max_w);
-    let rh = height.unwrap_or(max_h).clamp(120.0, max_h);
-    (rx, ry, rw, rh)
-}
-
-/// Attaches the Built-in Browser directly inside the single `main` Conquest Launcher window
-/// (zero second window!) and destroys it cleanly via `close_in_app_browser` to free RAM when unused.
-#[tauri::command]
-async fn open_in_app_browser(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    url: Option<String>,
-    x: Option<f64>,
-    y: Option<f64>,
-    width: Option<f64>,
-    height: Option<f64>,
-) -> AppResult<String> {
-    let target_url = normalize_browser_url(url.as_deref().unwrap_or("https://modrinth.com"))?;
-    if let Ok(mut guard) = state.browser_url.lock() {
-        *guard = target_url.to_string();
-    }
-
-    let main_win = app
-        .get_window("main")
-        .ok_or_else(|| LauncherError::Other("Main launcher window not found".into()))?;
-
-    let (bx, by, bw, bh) = clamp_browser_bounds(&main_win, x, y, width, height);
-
-    if let Some(existing) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        let _ = existing.set_bounds(tauri::Rect {
-            position: tauri::Position::Logical(tauri::LogicalPosition::new(bx, by)),
-            size: tauri::Size::Logical(tauri::LogicalSize::new(bw, bh)),
-        });
-        existing
-            .navigate(target_url.clone())
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-        let _ = app.emit("browser-url-changed", target_url.to_string());
-        return Ok(target_url.to_string());
-    }
-
-    let app_nav = app.clone();
-    let browser_url_nav = state.browser_url.clone();
-    let app_win = app.clone();
-
-    let content_builder = tauri::WebviewBuilder::new(
-        BROWSER_CONTENT_LABEL,
-        WebviewUrl::External(target_url.clone()),
-    )
-    .on_navigation(move |nav_url| {
-        if matches!(nav_url.scheme(), "http" | "https" | "about") {
-            if matches!(nav_url.scheme(), "http" | "https") {
-                if let Ok(mut guard) = browser_url_nav.lock() {
-                    *guard = nav_url.to_string();
-                }
-                let _ = app_nav.emit("browser-url-changed", nav_url.to_string());
-            }
-            true
-        } else {
-            false
-        }
-    })
-    .on_new_window(move |req_url, _features| {
-        if matches!(req_url.scheme(), "http" | "https") {
-            let app_redir = app_win.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(wv) = app_redir.get_webview(BROWSER_CONTENT_LABEL) {
-                    let _ = wv.navigate(req_url);
-                }
-            });
-        }
-        tauri::webview::NewWindowResponse::Deny
-    });
-
-    main_win
-        .add_child(
-            content_builder,
-            tauri::LogicalPosition::new(bx, by),
-            tauri::LogicalSize::new(bw, bh),
-        )
-        .map_err(|e| LauncherError::Other(format!("Failed to embed Conquest Browser: {e}")))?;
-
-    let _ = app.emit("browser-url-changed", target_url.to_string());
-    Ok(target_url.to_string())
+    Ok("Browser".to_string())
 }
 
 #[tauri::command]
-fn resize_in_app_browser(
-    app: AppHandle,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> AppResult<()> {
-    if let (Some(wv), Some(main_win)) = (
-        app.get_webview(BROWSER_CONTENT_LABEL),
-        app.get_window("main"),
-    ) {
-        let (bx, by, bw, bh) =
-            clamp_browser_bounds(&main_win, Some(x), Some(y), Some(width), Some(height));
-        let _ = wv.set_bounds(tauri::Rect {
-            position: tauri::Position::Logical(tauri::LogicalPosition::new(bx, by)),
-            size: tauri::Size::Logical(tauri::LogicalSize::new(bw, bh)),
-        });
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn close_in_app_browser(app: AppHandle) -> AppResult<()> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        let _ = wv.close();
-        spawn_memory_trim_deferred(300);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-async fn browser_navigate(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    url: String,
-) -> AppResult<String> {
-    let target = normalize_browser_url(&url)?;
-    if let Ok(mut guard) = state.browser_url.lock() {
-        *guard = target.to_string();
-    }
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        wv.navigate(target.clone())
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-        let _ = app.emit("browser-url-changed", target.to_string());
-        Ok(target.to_string())
-    } else {
-        open_in_app_browser(app, state, Some(target.to_string()), None, None, None, None).await
-    }
-}
-
-#[tauri::command]
-fn browser_back(app: AppHandle) -> AppResult<()> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        wv.eval("window.history.back();")
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn browser_forward(app: AppHandle) -> AppResult<()> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        wv.eval("window.history.forward();")
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn browser_reload(app: AppHandle) -> AppResult<()> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        wv.reload()
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn browser_get_url(app: AppHandle, state: State<'_, AppState>) -> AppResult<String> {
-    if let Some(wv) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        if let Ok(u) = wv.url() {
-            return Ok(u.to_string());
-        }
-    }
+fn browser_get_url(state: State<'_, AppState>) -> AppResult<String> {
     Ok(state
         .browser_url
         .lock()
@@ -3154,265 +2978,48 @@ fn browser_get_url(app: AppHandle, state: State<'_, AppState>) -> AppResult<Stri
         .unwrap_or_else(|_| "https://modrinth.com".into()))
 }
 
-/// Opens or reveals the independent Spotify child WebView inside the main window.
-/// Hiding keeps background audio playing; closing frees 100% of WebView2 RAM.
 #[tauri::command]
-async fn open_spotify_player(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    x: Option<f64>,
-    y: Option<f64>,
-    width: Option<f64>,
-    height: Option<f64>,
-) -> AppResult<SpotifyPlayerState> {
-    if !state.storage.get_settings()?.spotify_enabled {
-        return Err(LauncherError::Validation(
-            "Spotify Music is disabled in Settings".into(),
-        ));
-    }
-
-    let main_win = app
-        .get_window("main")
-        .ok_or_else(|| LauncherError::Other("Main launcher window not found".into()))?;
-
-    let (bx, by, bw, bh) = {
-        let phys = main_win.inner_size().ok();
-        let scale = main_win.scale_factor().unwrap_or(1.0).max(0.5);
-        let fallback_w = phys
-            .map(|s| s.to_logical::<f64>(scale).width)
-            .unwrap_or(1340.0);
-        let fallback_h = phys
-            .map(|s| s.to_logical::<f64>(scale).height)
-            .unwrap_or(860.0);
-        let rw = width.unwrap_or(1040.0).max(320.0);
-        let rx = x.unwrap_or((fallback_w - rw).max(0.0)).max(0.0);
-        let ry = y.unwrap_or(106.0).max(0.0);
-        let rh = height.unwrap_or((fallback_h - ry).max(240.0)).max(200.0);
-        (rx, ry, rw, rh)
-    };
-    let zoom = spotify_zoom_for_width(bw);
-
-    if let Some(existing) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
-        let _ = existing.set_bounds(tauri::Rect {
-            position: tauri::Position::Logical(tauri::LogicalPosition::new(bx, by)),
-            size: tauri::Size::Logical(tauri::LogicalSize::new(bw, bh)),
-        });
-        let _ = existing.set_zoom(zoom);
-        let _ = existing.show();
-        let snap = {
-            let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
-            guard.active = true;
-            guard.visible = true;
-            guard.clone()
-        };
-        let _ = app.emit("spotify-state-changed", snap.clone());
-        return Ok(snap);
-    }
-
-    let target_url = tauri::Url::parse(SPOTIFY_HOME_URL)
-        .map_err(|e| LauncherError::Other(e.to_string()))?;
-    let app_title = app.clone();
-    let spotify_title_state = state.spotify_state.clone();
-    let app_win = app.clone();
-
-    let builder = tauri::WebviewBuilder::new(
-        SPOTIFY_WEBVIEW_LABEL,
-        WebviewUrl::External(target_url),
-    )
-    .on_navigation(|nav_url| matches!(nav_url.scheme(), "http" | "https" | "about"))
-    .on_new_window(move |req_url, _features| {
-        if matches!(req_url.scheme(), "http" | "https") {
-            let app_redir = app_win.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Some(wv) = app_redir.get_webview(SPOTIFY_WEBVIEW_LABEL) {
-                    let _ = wv.navigate(req_url);
-                }
-            });
-        }
-        tauri::webview::NewWindowResponse::Deny
-    })
-    .on_document_title_changed(move |_wv, title| {
-        let snap = {
-            let Ok(mut guard) = spotify_title_state.lock() else {
-                return;
-            };
-            guard.active = true;
-            if let Some((track, artist)) = parse_spotify_document_title(&title) {
-                guard.playing = true;
-                guard.track = track;
-                guard.artist = artist;
-            } else {
-                guard.playing = false;
-            }
-            guard.clone()
-        };
-        let _ = app_title.emit("spotify-state-changed", snap);
-    });
-
-    let child_wv = main_win
-        .add_child(
-            builder,
-            tauri::LogicalPosition::new(bx, by),
-            tauri::LogicalSize::new(bw, bh),
-        )
-        .map_err(|e| LauncherError::Other(format!("Failed to embed Spotify player: {e}")))?;
-    let _ = child_wv.set_zoom(zoom);
-
-    let snap = {
-        let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
-        guard.active = true;
-        guard.visible = true;
-        guard.clone()
-    };
-    let _ = app.emit("spotify-state-changed", snap.clone());
-    Ok(snap)
-}
-
-#[tauri::command]
-fn hide_spotify_player(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> AppResult<SpotifyPlayerState> {
-    let is_playing = state
-        .spotify_state
-        .lock()
-        .map(|g| g.playing)
-        .unwrap_or(false);
-    // Destroy idle Spotify WebView + Widevine DRM process (~300 MB) when music is not playing.
-    if !is_playing {
-        let snap = shutdown_spotify_webview(&app, &state.spotify_state);
-        spawn_memory_trim_deferred(300);
-        return Ok(snap);
-    }
-    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
-        let _ = wv.hide();
-    }
-    let snap = {
-        let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
-        guard.active = app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some();
-        guard.visible = false;
-        guard.clone()
-    };
-    let _ = app.emit("spotify-state-changed", snap.clone());
-    Ok(snap)
-}
-
-#[tauri::command]
-fn resize_spotify_player(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> AppResult<()> {
-    let is_visible = state
-        .spotify_state
-        .lock()
-        .map(|g| g.visible)
-        .unwrap_or(false);
-    if !is_visible {
-        return Ok(());
-    }
-    if let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) {
-        let w = width.max(260.0);
-        let _ = wv.set_bounds(tauri::Rect {
-            position: tauri::Position::Logical(tauri::LogicalPosition::new(x.max(0.0), y.max(0.0))),
-            size: tauri::Size::Logical(tauri::LogicalSize::new(w, height.max(180.0))),
-        });
-        let _ = wv.set_zoom(spotify_zoom_for_width(w));
-    }
-    Ok(())
-}
-
-#[tauri::command]
-fn close_spotify_player(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> AppResult<SpotifyPlayerState> {
-    Ok(shutdown_spotify_webview(&app, &state.spotify_state))
-}
-
-#[tauri::command]
-fn spotify_control(
-    app: AppHandle,
+async fn spotify_control(
     state: State<'_, AppState>,
     action: String,
 ) -> AppResult<SpotifyPlayerState> {
-    let Some(wv) = app.get_webview(SPOTIFY_WEBVIEW_LABEL) else {
-        return Ok(shutdown_spotify_webview(&app, &state.spotify_state));
-    };
-    // shortcut: controls Spotify Web Player via stable data-testid buttons; update selectors if Spotify renames them.
-    match action.trim() {
-        "playpause" => {
-            wv.eval(
-                r#"(() => {
-                    const btn = document.querySelector('[data-testid="control-button-playpause"]')
-                      || document.querySelector('button[aria-label="Play"], button[aria-label="Pause"]');
-                    if (btn) btn.click();
-                })();"#,
-            )
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        "next" => {
-            wv.eval(
-                r#"(() => {
-                    const btn = document.querySelector('[data-testid="control-button-skip-forward"]');
-                    if (btn) btn.click();
-                })();"#,
-            )
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        "prev" => {
-            wv.eval(
-                r#"(() => {
-                    const btn = document.querySelector('[data-testid="control-button-skip-back"]');
-                    if (btn) btn.click();
-                })();"#,
-            )
-            .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        "back" => {
-            wv.eval("window.history.back();")
-                .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        "reload" => {
-            wv.reload()
-                .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        "home" => {
-            let home = tauri::Url::parse(SPOTIFY_HOME_URL)
-                .map_err(|e| LauncherError::Other(e.to_string()))?;
-            wv.navigate(home)
-                .map_err(|e| LauncherError::Other(e.to_string()))?;
-        }
-        other => {
-            return Err(LauncherError::Validation(format!(
-                "Unsupported Spotify control action: {other}"
-            )));
-        }
-    }
-    let snap = state
-        .spotify_state
-        .lock()
-        .map(|g| g.clone())
-        .unwrap_or_default();
-    Ok(snap)
+    let act = action.trim().to_string();
+    tokio::task::spawn_blocking(move || crate::system::send_external_spotify_control(&act))
+        .await
+        .map_err(|e| LauncherError::Other(e.to_string()))?
+        .map_err(LauncherError::Validation)?;
+    tokio::time::sleep(std::time::Duration::from_millis(180)).await;
+    get_spotify_state(state).await
 }
 
 #[tauri::command]
-fn get_spotify_state(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> AppResult<SpotifyPlayerState> {
-    let exists = app.get_webview(SPOTIFY_WEBVIEW_LABEL).is_some();
-    let mut guard = state.spotify_state.lock().expect("spotify mutex poisoned");
-    if !exists {
-        *guard = SpotifyPlayerState::default();
-    } else {
-        guard.active = true;
+async fn get_spotify_state(state: State<'_, AppState>) -> AppResult<SpotifyPlayerState> {
+    let enabled = state
+        .storage
+        .get_settings()
+        .map(|s| s.spotify_enabled)
+        .unwrap_or(true);
+    if !enabled {
+        let reset = SpotifyPlayerState::default();
+        if let Ok(mut guard) = state.spotify_state.lock() {
+            *guard = reset.clone();
+        }
+        return Ok(reset);
     }
-    Ok(guard.clone())
+    let ext = tokio::task::spawn_blocking(crate::system::detect_external_spotify_now_playing)
+        .await
+        .unwrap_or_default();
+    let snap = SpotifyPlayerState {
+        active: ext.detected,
+        visible: false,
+        playing: ext.playing,
+        track: ext.track,
+        artist: ext.artist,
+    };
+    if let Ok(mut guard) = state.spotify_state.lock() {
+        *guard = snap.clone();
+    }
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -3427,14 +3034,6 @@ async fn open_external_url(app: AppHandle, url: String) -> AppResult<()> {
         .open_url(trimmed, None::<&str>)
         .map_err(|e| LauncherError::Other(e.to_string()))?;
     Ok(())
-}
-
-fn spotify_zoom_for_width(width: f64) -> f64 {
-    if width < 1040.0 {
-        (width / 1040.0).clamp(0.76, 1.0)
-    } else {
-        1.0
-    }
 }
 
 #[tauri::command]
@@ -3477,13 +3076,7 @@ fn window_start_dragging(window: tauri::Window) -> AppResult<()> {
 }
 
 #[tauri::command]
-fn window_close(app: AppHandle, window: tauri::Window) -> AppResult<()> {
-    if let Some(bw) = app.get_webview(BROWSER_CONTENT_LABEL) {
-        let _ = bw.close();
-    }
-    if let Some(st) = app.try_state::<AppState>() {
-        shutdown_spotify_webview(&app, &st.spotify_state);
-    }
+fn window_close(window: tauri::Window) -> AppResult<()> {
     window
         .close()
         .map_err(|e| LauncherError::Other(e.to_string()))
@@ -3560,6 +3153,9 @@ pub fn run() {
             let st_tel_storage = app.state::<AppState>().storage.clone();
             let st_tel_procs = app.state::<AppState>().procs.clone();
             crate::telemetry::spawn_telemetry_loop(st_tel_http, st_tel_storage, st_tel_procs);
+            // Settle trim after initial WebView2 hydration to keep idle Working Set below 100 MB.
+            spawn_memory_trim_deferred(4000);
+            spawn_memory_trim_deferred(9000);
 
             let show_i = MenuItem::with_id(app, "show", "Open Conquest Launcher", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
@@ -3582,7 +3178,6 @@ pub fn run() {
                     "quit" => {
                         if let Some(st) = app.try_state::<AppState>() {
                             st.discord_rpc.clear();
-                            shutdown_spotify_webview(app, &st.spotify_state);
                         }
                         app.exit(0);
                     }
@@ -3616,10 +3211,6 @@ pub fn run() {
                             }
                             if !minimized_to_tray {
                                 st.discord_rpc.clear();
-                                if let Some(bw) = window.app_handle().get_webview(BROWSER_CONTENT_LABEL) {
-                                    let _ = bw.close();
-                                }
-                                shutdown_spotify_webview(window.app_handle(), &st.spotify_state);
                             }
                         }
                     }
@@ -3640,6 +3231,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap_state,
             trim_launcher_memory,
+            warm_instance_launch_cache,
             update_settings,
             detect_gpus,
             list_accounts,
@@ -3749,19 +3341,8 @@ pub fn run() {
             open_external_url,
             detect_installed_browsers,
             open_in_external_browser,
-            open_in_app_browser,
-            resize_in_app_browser,
-            close_in_app_browser,
-            browser_navigate,
-            browser_back,
-            browser_forward,
-            browser_reload,
             browser_get_url,
-            open_spotify_player,
             open_spotify_external,
-            hide_spotify_player,
-            resize_spotify_player,
-            close_spotify_player,
             spotify_control,
             get_spotify_state,
             window_minimize,
@@ -3820,5 +3401,17 @@ mod tests {
             None
         );
         assert_eq!(parse_spotify_document_title(""), None);
+    }
+
+    #[test]
+    fn builds_chromium_app_mode_browser_args() {
+        assert_eq!(
+            build_external_browser_args("https://modrinth.com", true),
+            vec!["--app=https://modrinth.com".to_string()]
+        );
+        assert_eq!(
+            build_external_browser_args("https://modrinth.com", false),
+            vec!["https://modrinth.com".to_string()]
+        );
     }
 }

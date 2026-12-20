@@ -311,8 +311,12 @@ fn try_handle_self_update_args() -> bool {
 }
 
 const WEBVIEW2_LEAN_FLAGS: &[&str] = &[
-    "--js-flags=--max-old-space-size=96",
-    "--renderer-process-limit=3",
+    "--in-process-gpu",
+    "--enable-low-end-device-mode",
+    "--js-flags=--max-old-space-size=80",
+    "--renderer-process-limit=2",
+    "--disk-cache-size=16777216",
+    "--media-cache-size=1",
     "--disable-extensions",
     "--disable-component-update",
     "--disable-background-networking",
@@ -340,6 +344,18 @@ fn configure_low_memory_webview2_env() {
     let existing = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").ok();
     let merged = build_webview2_memory_args(existing.as_deref());
     std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
+
+    // Use a dedicated lean WebView2 data directory so upgrading from older launcher versions
+    // with different browser flags never fails with HRESULT 0x8007139F and sheds old cache bloat.
+    if std::env::var_os("WEBVIEW2_USER_DATA_FOLDER").is_none() {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let lean_dir = PathBuf::from(local_app_data)
+                .join("Conquest Launcher")
+                .join("WebView2Lean");
+            let _ = std::fs::create_dir_all(&lean_dir);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", lean_dir);
+        }
+    }
 }
 
 fn main() {
@@ -438,13 +454,18 @@ mod tests {
     #[test]
     fn builds_idempotent_low_memory_webview2_args() {
         let fresh = build_webview2_memory_args(None);
-        assert!(fresh.contains("--js-flags=--max-old-space-size=96"));
-        assert!(fresh.contains("--renderer-process-limit=3"));
+        assert!(fresh.contains("--in-process-gpu"));
+        assert!(fresh.contains("--enable-low-end-device-mode"));
+        assert!(fresh.contains("--js-flags=--max-old-space-size=80"));
+        assert!(fresh.contains("--renderer-process-limit=2"));
+        assert!(fresh.contains("--disk-cache-size=16777216"));
+        assert!(fresh.contains("--media-cache-size=1"));
         assert!(fresh.contains("--disable-extensions"));
 
         let preserved = build_webview2_memory_args(Some("--js-flags=--max-old-space-size=128 --custom-flag"));
         assert!(preserved.contains("--js-flags=--max-old-space-size=128"));
-        assert!(!preserved.contains("--max-old-space-size=96"));
+        assert!(!preserved.contains("--max-old-space-size=80"));
+        assert!(preserved.contains("--in-process-gpu"));
         assert!(preserved.contains("--custom-flag"));
         assert!(preserved.contains("--disable-component-update"));
     }
