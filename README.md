@@ -13,6 +13,28 @@
   <a href="https://www.conquestmc.top">Website</a>
 </p>
 
+<p align="center">
+  <img src="banners/conquest-launcher-banner-0-hero.png" alt="Conquest Launcher Overview" width="100%" />
+</p>
+
+## Showcase
+
+<p align="center">
+  <img src="banners/conquest-launcher-banner-1-wardrobe.png" alt="Conquest Launcher 3D Wardrobe" width="100%" />
+</p>
+
+<p align="center">
+  <img src="banners/conquest-launcher-banner-2-workshop.png" alt="Conquest Launcher Workshop" width="100%" />
+</p>
+
+<p align="center">
+  <img src="banners/conquest-launcher-banner-3-horizon.png" alt="Conquest Launcher Horizon Rust" width="100%" />
+</p>
+
+<p align="center">
+  <img src="banners/conquest-launcher-banner-4-capes.png" alt="Conquest Launcher Official Capes" width="100%" />
+</p>
+
 ## Downloads
 
 Prebuilt binaries for every desktop platform are published on the [GitHub Releases](https://github.com/MrKimCoco/Conquest-Launcher/releases/latest) page alongside `SHA256SUMS.txt`:
@@ -36,9 +58,9 @@ Prebuilt binaries for every desktop platform are published on the [GitHub Releas
   - **Minecraft Patch Notes** drill-down treemap with cover artwork.
   - Auto-hiding bottom navigation dock that springs upward on hover.
 - **3D Voxel Lobby Wardrobe:** Full-bleed real-time 3D snowy night cabin clearing with falling snow, warm glowing lanterns, floating player nametag, smooth camera zoom on Capes, 360 degree rotation, non-destructive live preview and explicit Save for Minecraft skins and official capes.
-- **Built-in Utilities:**
-  - Single-window embedded browser with quick bookmarks and safe exit controls.
-  - Integrated Spotify music drawer and compact titlebar mini player.
+- **Lightweight Utilities:**
+  - Zero-RAM external Spotify hook that displays live track playback from Spotify Desktop or Web with quick titlebar media controls.
+  - Ultra-light memory footprint with automatic WebGL disposal, lazy-loaded 3D Studio assets and hardware-tiered JVM tuning for faster modpack startup.
   - Global `Ctrl K` search across profiles, saved worlds, settings, Modrinth and CurseForge.
   - Fast account switcher supporting Microsoft and offline accounts.
 - **Lightweight Backgrounds:** Crisp Obsidian-Prism ASCII matrix and minimalist grid stages plus custom PNG, JPG, WebP and GIF upload with darkness, softness and optional parallax controls.
