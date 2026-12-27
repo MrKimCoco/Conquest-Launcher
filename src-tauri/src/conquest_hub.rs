@@ -1,15 +1,15 @@
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Duration;
 
-use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::downloader::{is_cancelled, ProgressCallback};
+use crate::downloader::{
+    download_file_with_headers_and_progress, ByteProgressSpec, ProgressCallback,
+};
 use crate::error::{AppResult, LauncherError};
 use crate::models::{
     ConquestHubInfo, DownloadProgressEvent, LauncherUpdateInfo, RealtimeWeatherHour,
@@ -304,6 +304,8 @@ pub async fn download_and_launch_update(
     let updates_dir = storage.meta_root().join("updates");
     std::fs::create_dir_all(&updates_dir)?;
     let dest = updates_dir.join(&fname);
+    let url_sig = hex::encode(Sha256::digest(trimmed.as_bytes()));
+    let staged_dest = updates_dir.join(format!("{}-{}", &url_sig[..12], fname));
 
     if let Some(cb) = &progress {
         cb(DownloadProgressEvent {
@@ -316,70 +318,39 @@ pub async fn download_and_launch_update(
         });
     }
 
-    let mut req = client.get(trimmed).timeout(Duration::from_secs(300));
-    if trimmed.contains("/api/launcher/self-update") {
-        req = req.header(LAUNCHER_SELF_UPDATE_HEADER, LAUNCHER_SELF_UPDATE_TOKEN);
-    }
-    let resp = req.send().await?;
-    if !resp.status().is_success() {
-        return Err(LauncherError::Other(format!(
-            "Update download returned HTTP {}",
-            resp.status()
-        )));
-    }
-    let total_bytes = resp.content_length().unwrap_or(0);
-    let tmp_dest = updates_dir.join(format!("{fname}.part"));
-    let mut file = std::fs::File::create(&tmp_dest)?;
-    let mut hasher = Sha256::new();
-    let mut downloaded: u64 = 0;
-    let mut last_pct: usize = 15;
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk_res) = stream.next().await {
-        if is_cancelled(cancel.as_ref()) {
-            drop(file);
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(LauncherError::Cancelled);
-        }
-        let chunk = chunk_res?;
-        file.write_all(&chunk)?;
-        hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
-        if let Some(cb) = &progress {
-            let pct = if total_bytes > 0 {
-                (15.0 + (downloaded as f64 / total_bytes as f64) * 80.0).clamp(15.0, 95.0)
-            } else {
-                ((last_pct + 1).min(90)) as f64
-            };
-            let pct_int = pct.round() as usize;
-            if pct_int > last_pct {
-                last_pct = pct_int;
-                cb(DownloadProgressEvent {
-                    task_id: task_id.to_string(),
-                    stage: format!("Downloading update {raw_fname}"),
-                    completed: pct_int,
-                    total: 100,
-                    current_file: raw_fname.to_string(),
-                    percent: pct,
-                });
-            }
-        }
-    }
-    file.flush()?;
-    drop(file);
+    let extra_headers: Vec<(&str, &str)> = if trimmed.contains("/api/launcher/self-update") {
+        vec![(LAUNCHER_SELF_UPDATE_HEADER, LAUNCHER_SELF_UPDATE_TOKEN)]
+    } else {
+        vec![]
+    };
+    let clean_sha = expected_sha256
+        .map(str::trim)
+        .filter(|s| s.len() == 64);
+    let byte_spec = progress.as_ref().map(|cb| ByteProgressSpec {
+        task_id: task_id.to_string(),
+        stage: format!("Downloading update {raw_fname}"),
+        display_name: raw_fname.to_string(),
+        percent_start: 15.0,
+        percent_end: 95.0,
+        callback: cb.clone(),
+    });
 
-    let actual_sha = hex::encode(hasher.finalize());
-    if let Some(expected) = expected_sha256.map(str::trim).filter(|s| s.len() == 64) {
-        if !actual_sha.eq_ignore_ascii_case(expected) {
-            let _ = std::fs::remove_file(&tmp_dest);
-            return Err(LauncherError::HashMismatch {
-                file: raw_fname.to_string(),
-                expected: expected.to_string(),
-                actual: actual_sha,
-            });
-        }
-    }
+    download_file_with_headers_and_progress(
+        client,
+        trimmed,
+        &staged_dest,
+        None,
+        None,
+        clean_sha,
+        byte_spec.as_ref(),
+        cancel.as_ref(),
+        &extra_headers,
+        true,
+    )
+    .await?;
+
     let _ = std::fs::remove_file(&dest);
-    std::fs::rename(&tmp_dest, &dest)?;
+    std::fs::rename(&staged_dest, &dest)?;
 
     if let Some(cb) = &progress {
         cb(DownloadProgressEvent {

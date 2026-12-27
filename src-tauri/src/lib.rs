@@ -36,7 +36,7 @@ use crate::auth::{
     extract_live_oauth_code, new_random_id, poll_msa_device_login, start_msa_device_login,
     MsaPollOutcome,
 };
-use crate::downloader::{build_http_client, download_file_verified_cancellable, safe_join_rel, ProgressCallback, TaskRegistry};
+use crate::downloader::{build_http_client, safe_join_rel, ProgressCallback, TaskRegistry};
 use crate::error::{AppResult, LauncherError};
 use crate::models::{
     AccountPublic, AccountSkinProfile, AppSettings, ConquestHubInfo, ContentFileItem,
@@ -970,6 +970,8 @@ async fn install_remote_modpack_inner(
     icon_url: Option<String>,
     tid: String,
 ) -> AppResult<InstallResult> {
+    use sha1::{Digest as _, Sha1};
+
     let settings = state.storage.get_settings()?;
     let cancel = state.tasks.register(&tid);
     let cb = make_progress_cb(app);
@@ -979,20 +981,43 @@ async fn install_remote_modpack_inner(
         completed: 0,
         total: 1,
         current_file: pack_name.to_string(),
-        percent: 10.0,
+        percent: 5.0,
     });
-    let tmp_pack = state
-        .storage
-        .meta_root()
-        .join(format!("dl-pack-{}.zip", new_random_id("tmp")));
+    let cache_dir = state.storage.meta_root().join("pack-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    if let Ok(rd) = std::fs::read_dir(&cache_dir) {
+        let cutoff = std::time::Duration::from_secs(6 * 3600);
+        for entry in rd.flatten() {
+            let expired = entry
+                .metadata()
+                .ok()
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| std::time::SystemTime::now().duration_since(t).ok())
+                .is_some_and(|age| age > cutoff);
+            if expired {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let url_hash = hex::encode(Sha1::digest(download_url.as_bytes()));
+    let tmp_pack = cache_dir.join(format!("dl-pack-{}.zip", &url_hash[..16]));
+    let dl_spec = crate::downloader::ByteProgressSpec {
+        task_id: tid.clone(),
+        stage: format!("Downloading {pack_name}"),
+        display_name: pack_name.to_string(),
+        percent_start: 5.0,
+        percent_end: 18.0,
+        callback: cb.clone(),
+    };
     let (dl_res, fetched_icon) = tokio::join!(
-        download_file_verified_cancellable(
+        crate::downloader::download_file_with_progress(
             &state.http,
             download_url,
             &tmp_pack,
             None,
             None,
             None,
+            dl_spec,
             Some(&cancel),
         ),
         async {
@@ -1023,7 +1048,10 @@ async fn install_remote_modpack_inner(
         }
     };
     state.tasks.finish(&tid);
-    let _ = std::fs::remove_file(&tmp_pack);
+    // Keep cached zip on non-cancelled network error so clicking Retry skips re-downloading it.
+    if res.is_ok() || matches!(res, Err(LauncherError::Cancelled)) {
+        let _ = std::fs::remove_file(&tmp_pack);
+    }
     emit_terminal_progress(app, &tid, &res);
     res
 }
@@ -1936,8 +1964,11 @@ async fn install_horizon_runtime(
     app: AppHandle,
     state: State<'_, AppState>,
     tag: Option<String>,
+    task_id: Option<String>,
 ) -> AppResult<HorizonStatus> {
-    let task_id = new_random_id("horizon");
+    let task_id = task_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| new_random_id("horizon"));
     let cancel = state.tasks.register(&task_id);
     let app_cb = app.clone();
     let progress: ProgressCallback = Arc::new(move |ev| {
@@ -1953,6 +1984,7 @@ async fn install_horizon_runtime(
     )
     .await;
     state.tasks.finish(&task_id);
+    emit_terminal_progress(&app, &task_id, &res);
     res
 }
 
@@ -1960,8 +1992,11 @@ async fn install_horizon_runtime(
 async fn prepare_horizon_resources(
     app: AppHandle,
     state: State<'_, AppState>,
+    task_id: Option<String>,
 ) -> AppResult<HorizonStatus> {
-    let task_id = new_random_id("horizon-prep");
+    let task_id = task_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| new_random_id("horizon-prep"));
     let cancel = state.tasks.register(&task_id);
     let app_cb = app.clone();
     let progress: ProgressCallback = Arc::new(move |ev| {
@@ -1976,6 +2011,7 @@ async fn prepare_horizon_resources(
     )
     .await;
     state.tasks.finish(&task_id);
+    emit_terminal_progress(&app, &task_id, &res);
     res
 }
 
@@ -2036,8 +2072,11 @@ async fn download_and_install_update(
     download_url: String,
     filename: Option<String>,
     sha256: Option<String>,
+    task_id: Option<String>,
 ) -> AppResult<UpdateInstallResult> {
-    let task_id = new_random_id("upd");
+    let task_id = task_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| new_random_id("upd"));
     let cancel = state.tasks.register(&task_id);
     let app_cb = app.clone();
     let progress: ProgressCallback = Arc::new(move |ev| {
@@ -2055,6 +2094,7 @@ async fn download_and_install_update(
     )
     .await;
     state.tasks.finish(&task_id);
+    emit_terminal_progress(&app, &task_id, &res);
     let outcome = res?;
     let path_str = outcome.path.to_string_lossy().to_string();
     let should_exit = outcome.should_exit;
@@ -2113,13 +2153,14 @@ async fn install_curseforge_modpack(
         icon_url,
         settings.default_ram_mb,
         &settings.default_jvm_preset,
-        settings.max_concurrent_downloads.clamp(4, 24),
+        settings.max_concurrent_downloads.clamp(1, 24),
         &tid,
         Some(progress),
         Some(cancel),
     )
     .await;
     state.tasks.finish(&tid);
+    emit_terminal_progress(&app, &tid, &res);
     res
 }
 

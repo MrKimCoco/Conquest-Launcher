@@ -93,7 +93,12 @@ pub async fn get_json_with_retry<T: DeserializeOwned>(
     let mut last_err: Option<LauncherError> = None;
 
     for idx in 0..tries {
-        match client.get(url).send().await {
+        let active_client = if idx >= 1 {
+            crate::downloader::http1_fallback_client().unwrap_or(client)
+        } else {
+            client
+        };
+        match active_client.get(url).send().await {
             Ok(resp) => {
                 let status = resp.status();
                 if status.is_success() {
@@ -110,7 +115,8 @@ pub async fn get_json_with_retry<T: DeserializeOwned>(
                 }
             }
             Err(e) => {
-                let retryable = e.is_connect() || e.is_timeout() || e.is_request();
+                let retryable =
+                    e.is_connect() || e.is_timeout() || e.is_request() || e.is_body() || e.is_decode();
                 last_err = Some(LauncherError::Http(e));
                 if !retryable || idx + 1 >= tries {
                     return Err(last_err.unwrap());
@@ -2572,9 +2578,9 @@ pub async fn install_modpack_from_curseforge(
         .filter(|s| !s.trim().is_empty())
         .or_else(|| m_obj.logo.and_then(|l| l.url));
 
-    let tmp_pack = storage
-        .meta_root()
-        .join(format!("dl-cfpack-{}.zip", new_random_id("tmp")));
+    let cache_dir = storage.meta_root().join("pack-cache");
+    let _ = std::fs::create_dir_all(&cache_dir);
+    let tmp_pack = cache_dir.join(format!("dl-cfpack-{mod_id}-{resolved_fid}.zip"));
     let sha1 = f_obj
         .hashes
         .iter()
@@ -2622,7 +2628,9 @@ pub async fn install_modpack_from_curseforge(
     );
 
     if let Err(e) = dl_res {
-        let _ = std::fs::remove_file(&tmp_pack);
+        if matches!(e, LauncherError::Cancelled) {
+            let _ = std::fs::remove_file(&tmp_pack);
+        }
         return Err(e);
     }
 
@@ -2641,7 +2649,9 @@ pub async fn install_modpack_from_curseforge(
     )
     .await;
 
-    let _ = std::fs::remove_file(&tmp_pack);
+    if import_res.is_ok() || matches!(import_res, Err(LauncherError::Cancelled)) {
+        let _ = std::fs::remove_file(&tmp_pack);
+    }
     import_res
 }
 

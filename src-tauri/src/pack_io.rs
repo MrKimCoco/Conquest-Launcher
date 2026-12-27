@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::Engine;
 use chrono::Utc;
@@ -14,8 +14,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::auth::new_random_id;
 use crate::downloader::{
-    compute_sha1_file, compute_sha512_file, download_file_verified_cancellable, is_cancelled,
-    safe_join_rel, ProgressCallback,
+    compute_sha1_file, compute_sha512_file, download_file_verified_cancellable,
+    http1_fallback_client, is_cancelled, safe_join_rel, ProgressCallback,
 };
 use crate::error::{AppResult, LauncherError};
 use crate::models::{
@@ -705,6 +705,41 @@ pub async fn resolve_or_backfill_instance_pack_icon(
     Ok(None)
 }
 
+fn prune_stale_pack_staging(staging_root: &Path) {
+    let Ok(rd) = std::fs::read_dir(staging_root) else {
+        return;
+    };
+    let max_age = Duration::from_secs(24 * 3600);
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let is_old = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| SystemTime::now().duration_since(t).ok())
+            .is_some_and(|age| age > max_age);
+        if is_old {
+            let _ = std::fs::remove_dir_all(&path);
+        }
+    }
+}
+
+fn dir_has_any_files(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_file() {
+            return true;
+        }
+        if p.is_dir() && dir_has_any_files(&p) {
+            return true;
+        }
+    }
+    false
+}
+
 pub async fn import_pack(
     client: &reqwest::Client,
     storage: &Storage,
@@ -762,6 +797,21 @@ pub async fn import_pack(
     };
 
     let inst_dir = storage.instances_root().join(&inst_id);
+    let staging_root = storage.instances_root().join(".staging");
+    prune_stale_pack_staging(&staging_root);
+    let pack_key = compute_sha1_file(zip_path)
+        .map(|h| h.chars().take(16).collect::<String>())
+        .unwrap_or_else(|_| new_random_id("stg"));
+    let staging_dir = staging_root.join(&pack_key);
+
+    // Resume from preserved partial modpack staging folder on Retry (skips already-verified mods!)
+    if staging_dir.is_dir() {
+        if let Some(parent) = inst_dir.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::rename(&staging_dir, &inst_dir);
+    }
+
     let inst = Instance {
         id: inst_id.clone(),
         name: inst_name,
@@ -832,7 +882,20 @@ pub async fn import_pack(
 
     if res.is_err() {
         let _ = storage.delete_instance_row(&inst.id);
-        let _ = std::fs::remove_dir_all(&inst_dir);
+        let was_cancelled = matches!(res, Err(LauncherError::Cancelled));
+        if was_cancelled {
+            let _ = std::fs::remove_dir_all(&inst_dir);
+            let _ = std::fs::remove_dir_all(&staging_dir);
+        } else if inst_dir.is_dir() && dir_has_any_files(&inst_dir) {
+            // Preserve already-downloaded verified mods in `.staging/<pack_hash>` so clicking Retry resumes instantly!
+            let _ = std::fs::create_dir_all(&staging_root);
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            if std::fs::rename(&inst_dir, &staging_dir).is_err() {
+                let _ = std::fs::remove_dir_all(&inst_dir);
+            }
+        } else {
+            let _ = std::fs::remove_dir_all(&inst_dir);
+        }
         return res;
     }
 
@@ -889,28 +952,31 @@ struct MultiUrlDownloadItem {
     blocked_fallback: Option<BlockedMod>,
 }
 
-async fn download_multi_url_batch(
+enum MultiUrlItemOutcome {
+    Succeeded((TrackedFileRecord, String)),
+    Blocked(BlockedMod),
+    Failed(Box<(MultiUrlDownloadItem, LauncherError)>),
+}
+
+async fn run_multi_url_pass(
     client: &reqwest::Client,
     items: Vec<MultiUrlDownloadItem>,
     concurrency: usize,
+    total_overall: usize,
+    done: Arc<AtomicUsize>,
     task_id: &str,
     stage: &str,
     base_percent: f64,
+    span: f64,
     progress: Option<ProgressCallback>,
     cancel: Option<Arc<AtomicBool>>,
-) -> AppResult<(Vec<(TrackedFileRecord, String)>, Vec<BlockedMod>)> {
-    let total = items.len();
-    if total == 0 {
-        return Ok((vec![], vec![]));
-    }
-    if is_cancelled(cancel.as_ref()) {
-        return Err(LauncherError::Cancelled);
-    }
-
+) -> AppResult<(
+    Vec<(TrackedFileRecord, String)>,
+    Vec<BlockedMod>,
+    Vec<(MultiUrlDownloadItem, LauncherError)>,
+)> {
     let sem = Arc::new(Semaphore::new(concurrency.clamp(1, 24)));
-    let done = Arc::new(AtomicUsize::new(0));
-    let mut handles = Vec::with_capacity(total);
-    let span = (100.0 - base_percent).max(1.0);
+    let mut handles = Vec::with_capacity(items.len());
 
     for item in items {
         let client = client.clone();
@@ -957,25 +1023,26 @@ async fn download_multi_url_batch(
                 }
             }
 
-            let c = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if let Some(cb) = &progress {
-                if c == total || c % 4 == 0 || total <= 12 {
-                    cb(DownloadProgressEvent {
-                        task_id,
-                        stage,
-                        completed: c,
-                        total,
-                        current_file: item.display_name.clone(),
-                        percent: (base_percent + (c as f64 / total as f64) * span).min(100.0),
-                    });
-                }
-            }
-
             if let Some(url) = succeeded_url {
+                let c = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(cb) = &progress {
+                    if c == total_overall || c % 4 == 0 || total_overall <= 12 {
+                        cb(DownloadProgressEvent {
+                            task_id,
+                            stage,
+                            completed: c,
+                            total: total_overall,
+                            current_file: item.display_name.clone(),
+                            percent: (base_percent
+                                + (c as f64 / total_overall.max(1) as f64) * span)
+                                .min(100.0),
+                        });
+                    }
+                }
                 let real_size = std::fs::metadata(&item.dest)
                     .map(|m| m.len())
                     .unwrap_or(item.file_size);
-                Ok(Ok((
+                Ok(MultiUrlItemOutcome::Succeeded((
                     TrackedFileRecord {
                         instance_id: String::new(),
                         rel_path: item.rel_path,
@@ -990,36 +1057,54 @@ async fn download_multi_url_batch(
                     item.display_name,
                 )))
             } else if let Some(bm) = item.blocked_fallback {
-                Ok(Err(bm))
+                let c = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if let Some(cb) = &progress {
+                    if c == total_overall || c % 4 == 0 || total_overall <= 12 {
+                        cb(DownloadProgressEvent {
+                            task_id,
+                            stage,
+                            completed: c,
+                            total: total_overall,
+                            current_file: item.display_name.clone(),
+                            percent: (base_percent
+                                + (c as f64 / total_overall.max(1) as f64) * span)
+                                .min(100.0),
+                        });
+                    }
+                }
+                Ok(MultiUrlItemOutcome::Blocked(bm))
             } else {
-                Err(last_err.unwrap_or_else(|| {
+                let err = last_err.unwrap_or_else(|| {
                     LauncherError::Other(format!(
                         "Failed to download {} from all mirror URLs",
                         item.display_name
                     ))
-                }))
+                });
+                Ok(MultiUrlItemOutcome::Failed(Box::new((item, err))))
             }
         }));
     }
 
     let mut cancelled = false;
-    let mut first_err: Option<LauncherError> = None;
+    let mut panic_err: Option<LauncherError> = None;
     let mut succeeded = Vec::new();
     let mut blocked = Vec::new();
+    let mut failed = Vec::new();
 
     for h in handles {
         match h.await {
-            Ok(Ok(Ok(pair))) => succeeded.push(pair),
-            Ok(Ok(Err(bm))) => blocked.push(bm),
+            Ok(Ok(MultiUrlItemOutcome::Succeeded(pair))) => succeeded.push(pair),
+            Ok(Ok(MultiUrlItemOutcome::Blocked(bm))) => blocked.push(bm),
+            Ok(Ok(MultiUrlItemOutcome::Failed(boxed))) => failed.push(*boxed),
             Ok(Err(LauncherError::Cancelled)) => cancelled = true,
             Ok(Err(e)) => {
-                if first_err.is_none() {
-                    first_err = Some(e);
+                if panic_err.is_none() {
+                    panic_err = Some(e);
                 }
             }
             Err(e) => {
-                if first_err.is_none() {
-                    first_err = Some(LauncherError::Other(format!("Download task panicked: {e}")));
+                if panic_err.is_none() {
+                    panic_err = Some(LauncherError::Other(format!("Download task panicked: {e}")));
                 }
             }
         }
@@ -1028,8 +1113,100 @@ async fn download_multi_url_batch(
     if cancelled || is_cancelled(cancel.as_ref()) {
         return Err(LauncherError::Cancelled);
     }
-    if let Some(e) = first_err {
+    if let Some(e) = panic_err {
         return Err(e);
+    }
+    Ok((succeeded, blocked, failed))
+}
+
+async fn download_multi_url_batch(
+    client: &reqwest::Client,
+    items: Vec<MultiUrlDownloadItem>,
+    concurrency: usize,
+    task_id: &str,
+    stage: &str,
+    base_percent: f64,
+    progress: Option<ProgressCallback>,
+    cancel: Option<Arc<AtomicBool>>,
+) -> AppResult<(Vec<(TrackedFileRecord, String)>, Vec<BlockedMod>)> {
+    let total = items.len();
+    if total == 0 {
+        return Ok((vec![], vec![]));
+    }
+    if is_cancelled(cancel.as_ref()) {
+        return Err(LauncherError::Cancelled);
+    }
+
+    let done = Arc::new(AtomicUsize::new(0));
+    let span = (100.0 - base_percent).max(1.0);
+
+    let (mut succeeded, mut blocked, failed_pass1) = run_multi_url_pass(
+        client,
+        items,
+        concurrency,
+        total,
+        done.clone(),
+        task_id,
+        stage,
+        base_percent,
+        span,
+        progress.clone(),
+        cancel.clone(),
+    )
+    .await?;
+
+    if failed_pass1.is_empty() {
+        return Ok((succeeded, blocked));
+    }
+
+    // Second pass: safe-mode low-concurrency HTTP/1.1 rescue for any files dropped by burst congestion.
+    if is_cancelled(cancel.as_ref()) {
+        return Err(LauncherError::Cancelled);
+    }
+    let rescue_count = failed_pass1.len();
+    let rescue_stage = format!("Retrying {rescue_count} file(s) in safe mode");
+    if let Some(cb) = &progress {
+        let cur_done = done.load(Ordering::Relaxed);
+        cb(DownloadProgressEvent {
+            task_id: task_id.to_string(),
+            stage: rescue_stage.clone(),
+            completed: cur_done,
+            total,
+            current_file: failed_pass1[0].0.display_name.clone(),
+            percent: (base_percent + (cur_done as f64 / total.max(1) as f64) * span).min(99.0),
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    if is_cancelled(cancel.as_ref()) {
+        return Err(LauncherError::Cancelled);
+    }
+
+    let rescue_items: Vec<MultiUrlDownloadItem> =
+        failed_pass1.into_iter().map(|(item, _)| item).collect();
+    let safe_client = http1_fallback_client().unwrap_or(client);
+    let (rescued, rescued_blocked, still_failed) = run_multi_url_pass(
+        safe_client,
+        rescue_items,
+        2,
+        total,
+        done,
+        task_id,
+        &rescue_stage,
+        base_percent,
+        span,
+        progress,
+        cancel,
+    )
+    .await?;
+
+    succeeded.extend(rescued);
+    blocked.extend(rescued_blocked);
+
+    if let Some((item, err)) = still_failed.into_iter().next() {
+        return Err(LauncherError::Other(format!(
+            "Failed to download {}: {}",
+            item.display_name, err
+        )));
     }
     Ok((succeeded, blocked))
 }
@@ -2780,6 +2957,155 @@ mod tests {
         assert!(inst_dir.join("config/sample.txt").is_file());
         assert!(res.blocked_mods.is_empty());
 
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn mrpack_preserves_staging_on_network_error_and_skips_verified_mods_on_retry() {
+        use std::sync::atomic::AtomicBool;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let mod_a_bytes = b"verified-mod-a-jar-payload-1234567890".to_vec();
+        let mod_b_bytes = b"verified-mod-b-jar-payload-abcdefghij".to_vec();
+        let mod_a_sha1 = {
+            use sha1::{Digest as _, Sha1};
+            hex::encode(Sha1::digest(&mod_a_bytes))
+        };
+        let mod_b_sha1 = {
+            use sha1::{Digest as _, Sha1};
+            hex::encode(Sha1::digest(&mod_b_bytes))
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let allow_b = Arc::new(AtomicBool::new(false));
+        let mod_a_hits = Arc::new(AtomicUsize::new(0));
+        let allow_b_srv = allow_b.clone();
+        let mod_a_hits_srv = mod_a_hits.clone();
+        let a_srv = mod_a_bytes.clone();
+        let b_srv = mod_b_bytes.clone();
+
+        let srv = tokio::spawn(async move {
+            for _ in 0..16 {
+                let Ok((mut sock, _)) =
+                    tokio::time::timeout(Duration::from_secs(5), listener.accept()).await.unwrap_or(Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "done")))
+                else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("/mod-a.jar") {
+                    mod_a_hits_srv.fetch_add(1, Ordering::Relaxed);
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        a_srv.len()
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                    let _ = sock.write_all(&a_srv).await;
+                } else if first_line.contains("/mod-b.jar") {
+                    if allow_b_srv.load(Ordering::Relaxed) {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            b_srv.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&b_srv).await;
+                    } else {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    }
+                }
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let tmp = std::env::temp_dir().join(format!("conq_stage_resume_{}", uuid::Uuid::new_v4()));
+        let db = Storage::open(tmp.clone(), 4096, "modpack_g1gc").unwrap();
+        let client = crate::downloader::build_http_client().unwrap();
+
+        let mrpack = tmp.join("resume-test.mrpack");
+        {
+            let f = std::fs::File::create(&mrpack).unwrap();
+            let mut zw = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default();
+            let idx = serde_json::json!({
+                "formatVersion": 1,
+                "game": "minecraft",
+                "versionId": "1.0.0",
+                "name": "Resume Pack",
+                "dependencies": { "minecraft": "1.21.1", "fabric-loader": "0.16.10" },
+                "files": [
+                    {
+                        "path": "mods/mod-a.jar",
+                        "hashes": { "sha1": mod_a_sha1 },
+                        "downloads": [format!("http://{addr}/mod-a.jar")],
+                        "fileSize": mod_a_bytes.len()
+                    },
+                    {
+                        "path": "mods/mod-b.jar",
+                        "hashes": { "sha1": mod_b_sha1 },
+                        "downloads": [format!("http://{addr}/mod-b.jar")],
+                        "fileSize": mod_b_bytes.len()
+                    }
+                ]
+            });
+            zw.start_file("modrinth.index.json", opts).unwrap();
+            zw.write_all(idx.to_string().as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+
+        // Pass 1: mod-a succeeds, mod-b fails (404). Profile must NOT pollute DB, and mod-a must be staged!
+        let err1 = import_pack(
+            &client,
+            &db,
+            &mrpack,
+            None,
+            None,
+            4096,
+            "modpack_g1gc",
+            2,
+            "t_stage_1",
+            None,
+            None,
+        )
+        .await;
+        assert!(err1.is_err());
+        assert!(db.list_instances().unwrap().is_empty());
+        assert_eq!(mod_a_hits.load(Ordering::Relaxed), 1);
+
+        // Pass 2 (Retry): mod-b becomes reachable; mod-a MUST be reused from staging without re-fetching!
+        allow_b.store(true, Ordering::Relaxed);
+        let ok2 = import_pack(
+            &client,
+            &db,
+            &mrpack,
+            None,
+            None,
+            4096,
+            "modpack_g1gc",
+            2,
+            "t_stage_2",
+            None,
+            None,
+        )
+        .await
+        .expect("retry should resume from staging and finish cleanly");
+
+        let inst = db.get_instance(ok2.instance_id.as_deref().unwrap()).unwrap().unwrap();
+        let inst_dir = Path::new(&inst.dir_path);
+        assert_eq!(std::fs::read(inst_dir.join("mods/mod-a.jar")).unwrap(), mod_a_bytes);
+        assert_eq!(std::fs::read(inst_dir.join("mods/mod-b.jar")).unwrap(), mod_b_bytes);
+        assert_eq!(
+            mod_a_hits.load(Ordering::Relaxed),
+            1,
+            "mod-a.jar must not be re-downloaded when already verified in staging"
+        );
+
+        srv.abort();
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

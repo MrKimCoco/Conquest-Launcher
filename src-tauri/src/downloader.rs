@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
@@ -14,7 +14,10 @@ use crate::error::{AppResult, LauncherError};
 use crate::models::DownloadProgressEvent;
 
 const PARALLEL_MIN_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB threshold for multi-connection Range download
-const PARALLEL_MAX_CHUNKS: usize = 8;
+const PARALLEL_MAX_CHUNKS: usize = 4; // 4 streams saturates bandwidth while reducing HTTP/2 CDN RST_STREAM drops
+const DOWNLOAD_MAX_ATTEMPTS: usize = 5;
+const STALE_PART_MAX_AGE_SECS: u64 = 6 * 3600;
+const USER_AGENT_STR: &str = "ConquestLauncher/3.2.9 (https://www.conquestmc.top)";
 
 pub type ProgressCallback = Arc<dyn Fn(DownloadProgressEvent) + Send + Sync>;
 
@@ -70,16 +73,125 @@ pub struct DownloadTask {
 
 pub fn build_http_client() -> AppResult<reqwest::Client> {
     let client = reqwest::Client::builder()
-        .user_agent("ConquestLauncher/3.2.0 (https://www.conquestmc.top)")
+        .user_agent(USER_AGENT_STR)
         .pool_idle_timeout(Duration::from_secs(60))
-        .pool_max_idle_per_host(64)
+        .pool_max_idle_per_host(32)
         .http2_adaptive_window(true)
+        .http2_keep_alive_interval(Duration::from_secs(15))
+        .http2_keep_alive_timeout(Duration::from_secs(20))
+        .http2_keep_alive_while_idle(true)
         .tcp_keepalive(Duration::from_secs(20))
         .tcp_nodelay(true)
-        .read_timeout(Duration::from_secs(45))
-        .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(60))
+        .connect_timeout(Duration::from_secs(15))
         .build()?;
     Ok(client)
+}
+
+/// Shared HTTP/1.1-only fallback client used automatically when HTTP/2 streams drop
+/// (`error decoding response body`, `RST_STREAM`, or ISP/proxy truncation).
+pub fn http1_fallback_client() -> Option<&'static reqwest::Client> {
+    static FALLBACK: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    FALLBACK
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .user_agent(USER_AGENT_STR)
+                .http1_only()
+                .pool_idle_timeout(Duration::from_secs(30))
+                .pool_max_idle_per_host(16)
+                .tcp_keepalive(Duration::from_secs(15))
+                .tcp_nodelay(true)
+                .read_timeout(Duration::from_secs(60))
+                .connect_timeout(Duration::from_secs(15))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
+
+pub fn is_stream_or_body_error(err: &LauncherError) -> bool {
+    match err {
+        LauncherError::Http(e) => {
+            if e.is_body() || e.is_decode() || e.is_timeout() || e.is_connect() {
+                return true;
+            }
+            let lower = e.to_string().to_ascii_lowercase();
+            lower.contains("error decoding response body")
+                || lower.contains("unexpected eof")
+                || lower.contains("incomplete")
+                || lower.contains("reset")
+                || lower.contains("broken pipe")
+                || lower.contains("connection closed")
+        }
+        LauncherError::Io(_) => true,
+        LauncherError::Other(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            lower.contains("incomplete download")
+                || lower.contains("short range read")
+                || lower.contains("truncated")
+                || lower.contains("stream")
+        }
+        _ => false,
+    }
+}
+
+pub fn is_non_retryable_client_error(err: &LauncherError) -> bool {
+    if let LauncherError::Http(e) = err {
+        if let Some(status) = e.status() {
+            return status.is_client_error()
+                && status != reqwest::StatusCode::REQUEST_TIMEOUT
+                && status != reqwest::StatusCode::TOO_MANY_REQUESTS
+                && status != reqwest::StatusCode::RANGE_NOT_SATISFIABLE;
+        }
+    }
+    false
+}
+
+pub fn retry_backoff_delay(attempt: usize) -> Duration {
+    match attempt {
+        0 => Duration::from_millis(0),
+        1 => Duration::from_secs(1),
+        2 => Duration::from_secs(2),
+        3 => Duration::from_secs(4),
+        _ => Duration::from_secs(8),
+    }
+}
+
+/// Parses RFC 9110 `Content-Range: bytes <start>-<end>/<total|*>`.
+pub fn parse_content_range_header(raw: &str) -> Option<(u64, u64, Option<u64>)> {
+    let rest = raw.trim().strip_prefix("bytes ")?.trim();
+    let (range_part, total_part) = rest.split_once('/')?;
+    let (start_s, end_s) = range_part.trim().split_once('-')?;
+    let start: u64 = start_s.trim().parse().ok()?;
+    let end: u64 = end_s.trim().parse().ok()?;
+    if end < start {
+        return None;
+    }
+    let total = if total_part.trim() == "*" {
+        None
+    } else {
+        Some(total_part.trim().parse::<u64>().ok()?)
+    };
+    Some((start, end, total))
+}
+
+fn resumable_part_len(tmp_path: &Path) -> u64 {
+    let Ok(meta) = std::fs::metadata(tmp_path) else {
+        return 0;
+    };
+    if !meta.is_file() || meta.len() == 0 {
+        return 0;
+    }
+    let too_old = meta
+        .modified()
+        .ok()
+        .and_then(|m| SystemTime::now().duration_since(m).ok())
+        .is_some_and(|age| age.as_secs() > STALE_PART_MAX_AGE_SECS);
+    if too_old {
+        let _ = std::fs::remove_file(tmp_path);
+        return 0;
+    }
+    meta.len()
 }
 
 pub fn compute_sha1_file(path: &Path) -> AppResult<String> {
@@ -172,7 +284,16 @@ pub async fn download_file_verified_cancellable(
     cancel: Option<&Arc<AtomicBool>>,
 ) -> AppResult<()> {
     download_file_verified_progress(
-        client, url, dest, sha1, sha512, sha256, None, cancel,
+        client,
+        url,
+        dest,
+        sha1,
+        sha512,
+        sha256,
+        None,
+        cancel,
+        &[],
+        false,
     )
     .await
 }
@@ -207,6 +328,36 @@ pub async fn download_file_with_progress(
         sha256,
         Some(&spec),
         cancel,
+        &[],
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn download_file_with_headers_and_progress(
+    client: &reqwest::Client,
+    url: &str,
+    dest: &Path,
+    sha1: Option<&str>,
+    sha512: Option<&str>,
+    sha256: Option<&str>,
+    spec: Option<&ByteProgressSpec>,
+    cancel: Option<&Arc<AtomicBool>>,
+    extra_headers: &[(&str, &str)],
+    force_redownload_if_no_hash: bool,
+) -> AppResult<()> {
+    download_file_verified_progress(
+        client,
+        url,
+        dest,
+        sha1,
+        sha512,
+        sha256,
+        spec,
+        cancel,
+        extra_headers,
+        force_redownload_if_no_hash,
     )
     .await
 }
@@ -312,6 +463,8 @@ async fn download_file_verified_progress(
     sha256: Option<&str>,
     byte_progress: Option<&ByteProgressSpec>,
     cancel: Option<&Arc<AtomicBool>>,
+    extra_headers: &[(&str, &str)],
+    force_redownload_if_no_hash: bool,
 ) -> AppResult<()> {
     if is_cancelled(cancel) {
         return Err(LauncherError::Cancelled);
@@ -320,7 +473,8 @@ async fn download_file_verified_progress(
         if file_matches_hashes(dest, sha1, sha512, sha256)? {
             return Ok(());
         }
-    } else if dest.is_file()
+    } else if !force_redownload_if_no_hash
+        && dest.is_file()
         && std::fs::metadata(dest).map(|m| m.len() > 0).unwrap_or(false)
     {
         return Ok(());
@@ -338,23 +492,56 @@ async fn download_file_verified_progress(
     ));
 
     let mut last_err: Option<LauncherError> = None;
-    for attempt in 0..3 {
+    let mut use_http1_fallback = false;
+
+    for attempt in 0..DOWNLOAD_MAX_ATTEMPTS {
         if is_cancelled(cancel) {
             let _ = std::fs::remove_file(&tmp_path);
             return Err(LauncherError::Cancelled);
         }
         if attempt > 0 {
-            tokio::time::sleep(Duration::from_millis(300 * (1u64 << attempt))).await;
+            let delay = retry_backoff_delay(attempt);
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
             if is_cancelled(cancel) {
                 let _ = std::fs::remove_file(&tmp_path);
                 return Err(LauncherError::Cancelled);
             }
         }
-        match download_once(client, url, &tmp_path, byte_progress, cancel).await {
+
+        let has_partial = resumable_part_len(&tmp_path) > 0;
+        let allow_parallel = attempt == 0
+            && !use_http1_fallback
+            && !has_partial
+            && extra_headers.is_empty();
+        let active_client = if use_http1_fallback || attempt >= 1 {
+            http1_fallback_client().unwrap_or(client)
+        } else {
+            client
+        };
+
+        let dl_res = if allow_parallel {
+            download_once(active_client, url, &tmp_path, byte_progress, cancel).await
+        } else {
+            download_single_resumable(
+                active_client,
+                url,
+                extra_headers,
+                &tmp_path,
+                byte_progress,
+                cancel,
+            )
+            .await
+        };
+
+        match dl_res {
             Ok(()) => {
                 if let Some(expected) = sha1.filter(|s| !s.trim().is_empty()) {
                     let actual = compute_sha1_file(&tmp_path)?;
                     if !actual.eq_ignore_ascii_case(expected.trim()) {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        use_http1_fallback = true;
                         last_err = Some(LauncherError::HashMismatch {
                             file: dest.to_string_lossy().to_string(),
                             expected: expected.to_string(),
@@ -366,6 +553,8 @@ async fn download_file_verified_progress(
                 if let Some(expected) = sha512.filter(|s| !s.trim().is_empty()) {
                     let actual = compute_sha512_file(&tmp_path)?;
                     if !actual.eq_ignore_ascii_case(expected.trim()) {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        use_http1_fallback = true;
                         last_err = Some(LauncherError::HashMismatch {
                             file: dest.to_string_lossy().to_string(),
                             expected: expected.to_string(),
@@ -377,6 +566,8 @@ async fn download_file_verified_progress(
                 if let Some(expected) = sha256.filter(|s| !s.trim().is_empty()) {
                     let actual = compute_sha256_file(&tmp_path)?;
                     if !actual.eq_ignore_ascii_case(expected.trim()) {
+                        let _ = std::fs::remove_file(&tmp_path);
+                        use_http1_fallback = true;
                         last_err = Some(LauncherError::HashMismatch {
                             file: dest.to_string_lossy().to_string(),
                             expected: expected.to_string(),
@@ -396,12 +587,22 @@ async fn download_file_verified_progress(
                 return Err(LauncherError::Cancelled);
             }
             Err(e) => {
+                if is_non_retryable_client_error(&e) {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(e);
+                }
+                if is_stream_or_body_error(&e) {
+                    use_http1_fallback = true;
+                }
                 last_err = Some(e);
             }
         }
     }
 
-    let _ = std::fs::remove_file(&tmp_path);
+    // Keep partial `.part` file on retryable stream/network failures (TTL 6h) so clicking Retry resumes cleanly.
+    if last_err.as_ref().is_none_or(|e| !is_stream_or_body_error(e)) {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
     Err(last_err.unwrap_or_else(|| LauncherError::Other(format!("Failed to download {url}"))))
 }
 
@@ -588,6 +789,130 @@ async fn download_parallel_chunks(
     Ok(())
 }
 
+async fn download_single_resumable(
+    client: &reqwest::Client,
+    url: &str,
+    extra_headers: &[(&str, &str)],
+    tmp_path: &Path,
+    byte_progress: Option<&ByteProgressSpec>,
+    cancel: Option<&Arc<AtomicBool>>,
+) -> AppResult<()> {
+    if is_cancelled(cancel) {
+        return Err(LauncherError::Cancelled);
+    }
+
+    let mut existing_len = resumable_part_len(tmp_path);
+    let send_get = |range_from: Option<u64>| {
+        let mut req = client.get(url);
+        for (k, v) in extra_headers {
+            req = req.header(*k, *v);
+        }
+        if let Some(offset) = range_from {
+            req = req.header(reqwest::header::RANGE, format!("bytes={offset}-"));
+        }
+        req.send()
+    };
+
+    let mut resp = send_get((existing_len > 0).then_some(existing_len)).await?;
+
+    // If `.part` was already >= server size or remote file changed, reset and fetch from byte 0.
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE && existing_len > 0 {
+        drop(resp);
+        let _ = std::fs::remove_file(tmp_path);
+        existing_len = 0;
+        resp = send_get(None).await?;
+    }
+
+    let mut resuming = false;
+    let mut expected_total: u64 = 0;
+
+    if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_len > 0 {
+        let cr_valid = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .and_then(parse_content_range_header);
+        if let Some((start, _end, cr_total)) = cr_valid {
+            if start == existing_len {
+                resuming = true;
+                expected_total = cr_total.unwrap_or_else(|| {
+                    existing_len.saturating_add(resp.content_length().unwrap_or(0))
+                });
+            }
+        }
+        if !resuming {
+            // Server returned 206 with mismatched/missing Content-Range — restart cleanly from 0.
+            drop(resp);
+            let _ = std::fs::remove_file(tmp_path);
+            existing_len = 0;
+            resp = send_get(None).await?.error_for_status()?;
+            expected_total = resp.content_length().unwrap_or(0);
+        }
+    } else {
+        resp = resp.error_for_status()?;
+        existing_len = 0;
+        expected_total = resp.content_length().unwrap_or(0);
+    }
+
+    let file = if resuming {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(tmp_path)?
+    } else {
+        std::fs::File::create(tmp_path)?
+    };
+    let mut writer = BufWriter::with_capacity(256 * 1024, file);
+    let mut downloaded: u64 = if resuming { existing_len } else { 0 };
+    let started_at = Instant::now();
+    let mut last_emit = Instant::now()
+        .checked_sub(Duration::from_millis(200))
+        .unwrap_or_else(Instant::now);
+
+    if resuming && downloaded > 0 {
+        if let Some(spec) = byte_progress {
+            emit_byte_progress(spec, downloaded, expected_total.max(downloaded), started_at);
+        }
+    }
+
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        if is_cancelled(cancel) {
+            drop(writer);
+            let _ = std::fs::remove_file(tmp_path);
+            return Err(LauncherError::Cancelled);
+        }
+        let bytes = match chunk {
+            Ok(b) => b,
+            Err(e) => {
+                // Flush already-received bytes to `.part` so the next attempt resumes from here.
+                let _ = writer.flush();
+                return Err(LauncherError::Http(e));
+            }
+        };
+        writer.write_all(&bytes)?;
+        downloaded = downloaded.saturating_add(bytes.len() as u64);
+
+        if let Some(spec) = byte_progress {
+            if last_emit.elapsed() >= Duration::from_millis(120) {
+                last_emit = Instant::now();
+                emit_byte_progress(spec, downloaded, expected_total, started_at);
+            }
+        }
+    }
+    writer.flush()?;
+
+    if expected_total > 0 && downloaded < expected_total {
+        return Err(LauncherError::Other(format!(
+            "Incomplete download: received {downloaded} of {expected_total} bytes"
+        )));
+    }
+    if let Some(spec) = byte_progress {
+        emit_byte_progress(spec, downloaded, expected_total.max(downloaded), started_at);
+    }
+    Ok(())
+}
+
 async fn download_once(
     client: &reqwest::Client,
     url: &str,
@@ -599,60 +924,35 @@ async fn download_once(
         return Err(LauncherError::Cancelled);
     }
 
-    // Fast path: 8-stream parallel HTTP Range download for files >= 4 MiB
-    if let Some((final_url, total_bytes)) = try_probe_parallel_range(client, url).await {
-        match download_parallel_chunks(
-            client,
-            &final_url,
-            total_bytes,
-            tmp_path,
-            byte_progress,
-            cancel,
-        )
-        .await
-        {
-            Ok(()) => return Ok(()),
-            Err(LauncherError::Cancelled) => return Err(LauncherError::Cancelled),
-            Err(_) => {
-                let _ = std::fs::remove_file(tmp_path);
+    // Fast path: 4-stream parallel HTTP Range download ONLY for large tracked solo downloads
+    // (Horizon, Java runtimes, client jar, modpack archive). Skipping HEAD probe for small batch
+    // files (mods/assets/libraries) cuts HTTP requests in half and prevents CDN connection bursts.
+    if byte_progress.is_some() {
+        if let Some((final_url, total_bytes)) = try_probe_parallel_range(client, url).await {
+            match download_parallel_chunks(
+                client,
+                &final_url,
+                total_bytes,
+                tmp_path,
+                byte_progress,
+                cancel,
+            )
+            .await
+            {
+                Ok(()) => return Ok(()),
+                Err(LauncherError::Cancelled) => return Err(LauncherError::Cancelled),
+                Err(_) => {
+                    // Parallel chunks pre-allocate with set_len; wipe sparse temp and fall back to HTTP/1.1 single resumable stream.
+                    let _ = std::fs::remove_file(tmp_path);
+                    let fb = http1_fallback_client().unwrap_or(client);
+                    return download_single_resumable(fb, url, &[], tmp_path, byte_progress, cancel)
+                        .await;
+                }
             }
         }
     }
 
-    // Fallback: buffered single stream (256 KB write buffer) with live MB/s progress
-    let resp = client.get(url).send().await?.error_for_status()?;
-    let total_bytes = resp.content_length().unwrap_or(0);
-    let mut downloaded: u64 = 0;
-    let started_at = Instant::now();
-    let mut last_emit = Instant::now()
-        .checked_sub(Duration::from_millis(200))
-        .unwrap_or_else(Instant::now);
-
-    let file = std::fs::File::create(tmp_path)?;
-    let mut writer = BufWriter::with_capacity(256 * 1024, file);
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        if is_cancelled(cancel) {
-            drop(writer);
-            let _ = std::fs::remove_file(tmp_path);
-            return Err(LauncherError::Cancelled);
-        }
-        let bytes = chunk?;
-        writer.write_all(&bytes)?;
-        downloaded = downloaded.saturating_add(bytes.len() as u64);
-
-        if let Some(spec) = byte_progress {
-            if last_emit.elapsed() >= Duration::from_millis(120) {
-                last_emit = Instant::now();
-                emit_byte_progress(spec, downloaded, total_bytes, started_at);
-            }
-        }
-    }
-    writer.flush()?;
-    if let Some(spec) = byte_progress {
-        emit_byte_progress(spec, downloaded, total_bytes.max(downloaded), started_at);
-    }
-    Ok(())
+    download_single_resumable(client, url, &[], tmp_path, byte_progress, cancel).await
 }
 
 pub async fn download_batch(
@@ -843,6 +1143,166 @@ mod tests {
         .await;
         assert!(res.is_ok());
 
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[test]
+    fn parse_content_range_validates_bounds_and_total() {
+        assert_eq!(
+            parse_content_range_header("bytes 20480-65535/65536"),
+            Some((20480, 65535, Some(65536)))
+        );
+        assert_eq!(
+            parse_content_range_header("bytes 0-1023/*"),
+            Some((0, 1023, None))
+        );
+        assert_eq!(parse_content_range_header("bytes 500-100/1000"), None);
+        assert_eq!(parse_content_range_header("items 0-10/20"), None);
+    }
+
+    #[test]
+    fn retry_backoff_scales_exponentially_with_cap() {
+        assert_eq!(retry_backoff_delay(0), Duration::from_millis(0));
+        assert_eq!(retry_backoff_delay(1), Duration::from_secs(1));
+        assert_eq!(retry_backoff_delay(2), Duration::from_secs(2));
+        assert_eq!(retry_backoff_delay(3), Duration::from_secs(4));
+        assert_eq!(retry_backoff_delay(4), Duration::from_secs(8));
+        assert_eq!(retry_backoff_delay(9), Duration::from_secs(8));
+    }
+
+    #[tokio::test]
+    async fn resumes_after_mid_body_tcp_drop_via_http_range() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let payload: Vec<u8> = (0u8..=255).cycle().take(65_536).collect();
+        let expected_sha256 = hex::encode(Sha256::digest(&payload));
+        let cut_at = 20_480usize;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_range_header = Arc::new(AtomicBool::new(false));
+        let seen_range_clone = seen_range_header.clone();
+        let payload_srv = payload.clone();
+
+        let srv = tokio::spawn(async move {
+            // Request 1: advertise full Content-Length, send only cut_at bytes, then drop TCP mid-body!
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut req1 = [0u8; 2048];
+            let _ = s1.read(&mut req1).await.unwrap();
+            let hdr1 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                payload_srv.len()
+            );
+            let _ = s1.write_all(hdr1.as_bytes()).await;
+            let _ = s1.write_all(&payload_srv[..cut_at]).await;
+            let _ = s1.shutdown().await;
+            drop(s1);
+
+            // Request 2: expect Range: bytes=20480- and respond with 206 Partial Content
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut req2 = [0u8; 2048];
+            let n = s2.read(&mut req2).await.unwrap();
+            let req_text = String::from_utf8_lossy(&req2[..n]);
+            let lower = req_text.to_ascii_lowercase();
+            let expected_range = format!("range: bytes={cut_at}-");
+            if lower.contains(&expected_range) {
+                seen_range_clone.store(true, Ordering::Relaxed);
+                let rest = &payload_srv[cut_at..];
+                let hdr2 = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    cut_at,
+                    payload_srv.len() - 1,
+                    payload_srv.len(),
+                    rest.len()
+                );
+                let _ = s2.write_all(hdr2.as_bytes()).await;
+                let _ = s2.write_all(rest).await;
+            } else {
+                let hdr2 = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = s2.write_all(hdr2.as_bytes()).await;
+                let _ = s2.write_all(&payload_srv).await;
+            }
+            let _ = s2.shutdown().await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("conq_dl_resume_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dest = tmp.join("mod-file.jar");
+        let client = build_http_client().unwrap();
+        let url = format!("http://{addr}/mod-file.jar");
+
+        download_file_verified_cancellable(
+            &client,
+            &url,
+            &dest,
+            None,
+            None,
+            Some(&expected_sha256),
+            None,
+        )
+        .await
+        .expect("resumable download should recover after mid-body TCP drop");
+
+        srv.await.unwrap();
+        assert!(
+            seen_range_header.load(Ordering::Relaxed),
+            "second attempt must send HTTP Range header to resume from truncated .part"
+        );
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
+        let _ = std::fs::remove_dir_all(tmp);
+    }
+
+    #[tokio::test]
+    async fn recovers_cleanly_from_416_range_not_satisfiable() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let payload = b"fresh-server-content-after-416".to_vec();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let payload_srv = payload.clone();
+
+        let srv = tokio::spawn(async move {
+            // Request 1: has Range beyond EOF -> 416
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let mut req1 = [0u8; 2048];
+            let _ = s1.read(&mut req1).await.unwrap();
+            let _ = s1
+                .write_all(b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await;
+            let _ = s1.shutdown().await;
+
+            // Request 2: fresh GET without Range -> 200 OK
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let mut req2 = [0u8; 2048];
+            let _ = s2.read(&mut req2).await.unwrap();
+            let hdr2 = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                payload_srv.len()
+            );
+            let _ = s2.write_all(hdr2.as_bytes()).await;
+            let _ = s2.write_all(&payload_srv).await;
+            let _ = s2.shutdown().await;
+        });
+
+        let tmp = std::env::temp_dir().join(format!("conq_dl_416_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dest = tmp.join("pack.zip");
+        let stale_part = dest.with_extension("part.zip");
+        std::fs::write(&stale_part, vec![0xAAu8; 4096]).unwrap();
+
+        let client = build_http_client().unwrap();
+        let url = format!("http://{addr}/pack.zip");
+        download_file_verified_cancellable(&client, &url, &dest, None, None, None, None)
+            .await
+            .expect("416 should discard stale .part and download cleanly");
+
+        srv.await.unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
         let _ = std::fs::remove_dir_all(tmp);
     }
 }

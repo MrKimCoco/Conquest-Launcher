@@ -105,6 +105,8 @@ const state = {
   skins: [],
   headCache: new Map(),
   activeTasks: new Map(),
+  failedTasks: new Map(), // taskId -> { taskId, stage, error, rawError, percent, canRetry, failedAt }
+  taskRetryActions: new Map(), // taskId -> { label, retryFn }
   installingProjects: new Map(), // projectId -> { taskId, title, percent, stage }
   loadingProjectId: null,
   launchingIds: new Set(),
@@ -1269,8 +1271,76 @@ function renderAccountUI() {
 }
 
 // =========================================================
-// Active Download Tasks (Strictly Bounded — Zero Overflow)
+// Active & Failed Download Tasks (Strictly Bounded — Zero Silent Drops)
 // =========================================================
+
+function formatFriendlyDownloadError(rawErr) {
+  const txt = String(rawErr || "Download interrupted").trim();
+  const lower = txt.toLowerCase();
+  if (
+    lower.includes("error decoding response body") ||
+    lower.includes("incomplete download") ||
+    lower.includes("unexpected eof") ||
+    lower.includes("connection reset") ||
+    lower.includes("broken pipe") ||
+    lower.includes("short range read")
+  ) {
+    return "Connection dropped mid-download. Click Retry to resume from saved progress.";
+  }
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return "Download timed out on slow connection. Click Retry to resume.";
+  }
+  return txt.length > 180 ? `${txt.slice(0, 177)}...` : txt;
+}
+
+function registerTaskRetry(taskId, label, retryFn) {
+  if (!taskId) return;
+  state.taskRetryActions.set(taskId, {
+    label: String(label || "Download"),
+    retryFn: typeof retryFn === "function" ? retryFn : null,
+  });
+  while (state.taskRetryActions.size > 20) {
+    const oldest = state.taskRetryActions.keys().next().value;
+    if (!oldest || state.failedTasks.has(oldest) || state.activeTasks.has(oldest)) break;
+    state.taskRetryActions.delete(oldest);
+  }
+}
+
+function recordFailedTask(taskId, fallbackLabel, rawErr) {
+  if (!taskId) return;
+  const errStr = String(rawErr || "").trim();
+  if (errStr.toLowerCase().includes("cancelled")) return;
+  const prev = state.activeTasks.get(taskId);
+  state.activeTasks.delete(taskId);
+  const retryMeta = state.taskRetryActions.get(taskId);
+  const existing = state.failedTasks.get(taskId);
+  const bestRaw = errStr || existing?.rawError || "Download interrupted";
+  state.failedTasks.set(taskId, {
+    taskId,
+    stage: retryMeta?.label || prev?.stage || existing?.stage || fallbackLabel || "Download failed",
+    error: formatFriendlyDownloadError(bestRaw),
+    rawError: bestRaw,
+    percent: prev?.percent ?? existing?.percent ?? 0,
+    canRetry: typeof retryMeta?.retryFn === "function",
+    failedAt: Date.now(),
+  });
+  while (state.failedTasks.size > 6) {
+    const oldest = state.failedTasks.keys().next().value;
+    if (!oldest) break;
+    state.failedTasks.delete(oldest);
+    state.taskRetryActions.delete(oldest);
+  }
+  scheduleRenderActiveTasks();
+}
+
+function clearTaskOnSuccess(taskId) {
+  if (!taskId) return;
+  const changed =
+    state.activeTasks.delete(taskId) |
+    state.failedTasks.delete(taskId);
+  state.taskRetryActions.delete(taskId);
+  if (changed) renderActiveTasks();
+}
 
 function renderActiveTasks() {
   const box = el("sidebar-tasks-box");
@@ -1280,26 +1350,40 @@ function renderActiveTasks() {
   const emptyNote = el("downloads-empty-note");
   if (!box) return;
   const tasks = Array.from(state.activeTasks.values());
-  if (tasks.length === 0) {
+  const failed = Array.from(state.failedTasks.values()).sort(
+    (a, b) => (b.failedAt || 0) - (a.failedAt || 0)
+  );
+  if (tasks.length === 0 && failed.length === 0) {
     box.classList.add("hidden");
     box.innerHTML = "";
     emptyNote?.classList.remove("hidden");
-    triggerBtn?.classList.remove("has-active");
+    triggerBtn?.classList.remove("has-active", "has-error");
     triggerDot?.classList.add("hidden");
     if (triggerLbl) triggerLbl.textContent = "Downloads";
     return;
   }
-  const avgPct = Math.round(
-    tasks.reduce((acc, ev) => acc + Math.min(100, Math.max(0, Number(ev.percent || 0))), 0) / tasks.length
-  );
-  triggerBtn?.classList.add("has-active");
-  triggerDot?.classList.remove("hidden");
-  if (triggerLbl) {
-    triggerLbl.textContent = tasks.length === 1 ? `${avgPct}%` : `${tasks.length} active · ${avgPct}%`;
+  if (tasks.length > 0) {
+    const avgPct = Math.round(
+      tasks.reduce((acc, ev) => acc + Math.min(100, Math.max(0, Number(ev.percent || 0))), 0) / tasks.length
+    );
+    triggerBtn?.classList.add("has-active");
+    triggerBtn?.classList.remove("has-error");
+    triggerDot?.classList.remove("hidden");
+    if (triggerLbl) {
+      const base = tasks.length === 1 ? `${avgPct}%` : `${tasks.length} active · ${avgPct}%`;
+      triggerLbl.textContent = failed.length > 0 ? `${base} · ${failed.length} failed` : base;
+    }
+  } else {
+    triggerBtn?.classList.remove("has-active");
+    triggerBtn?.classList.add("has-error");
+    triggerDot?.classList.remove("hidden");
+    if (triggerLbl) {
+      triggerLbl.textContent = failed.length === 1 ? "1 failed" : `${failed.length} failed`;
+    }
   }
   emptyNote?.classList.add("hidden");
   box.classList.remove("hidden");
-  box.innerHTML = tasks
+  const activeHtml = tasks
     .map((ev) => {
       const pct = Math.min(100, Math.max(0, Number(ev.percent || 0))).toFixed(0);
       const fileTxt = ev.currentFile ? String(ev.currentFile) : `${pct}%`;
@@ -1315,6 +1399,21 @@ function renderActiveTasks() {
         </div>`;
     })
     .join("");
+  const failedHtml = failed
+    .map((ev) => `
+      <div class="progress-card progress-card-error">
+        <div class="progress-head">
+          <span class="progress-stage" title="${escapeHtml(ev.stage)}">${escapeHtml(ev.stage)}</span>
+          <span class="progress-badge-error">Failed</span>
+        </div>
+        <div class="progress-error-msg" title="${escapeHtml(ev.rawError)}">${escapeHtml(ev.error)}</div>
+        <div class="progress-error-actions">
+          ${ev.canRetry ? `<button type="button" class="btn btn-primary btn-xs" data-retry-task="${escapeHtml(ev.taskId)}">Retry</button>` : ""}
+          <button type="button" class="btn btn-ghost btn-xs" data-dismiss-failed-task="${escapeHtml(ev.taskId)}">Dismiss</button>
+        </div>
+      </div>`)
+    .join("");
+  box.innerHTML = activeHtml + failedHtml;
 }
 
 function clearActiveTask(taskId) {
@@ -3158,8 +3257,6 @@ async function handleQuickInstallProject(btn) {
   const title = btn.getAttribute("data-quick-install-title") || projectId;
   const iconUrl = btn.getAttribute("data-quick-install-icon") || null;
 
-  if (state.installingProjects.has(projectId)) return;
-
   const isPack = projectType === "modpack";
   const targetId = isPack ? "" : el("discover-target-inst").value;
   if (!isPack && !targetId) {
@@ -3177,14 +3274,34 @@ async function handleQuickInstallProject(btn) {
     : projectType === "mod"
     ? state.modhubLoader || (inst?.loader && inst.loader !== "vanilla" ? inst.loader : null)
     : null;
-
-  const taskId = makeTaskId("quick-install");
-  state.installingProjects.set(projectId, { taskId, title, percent: 0, stage: "downloading" });
-  syncProjectInstallUI(projectId);
   const worldName =
     projectType === "datapack" && targetId && targetId === state.workshopReturnInstanceId
       ? state.dpWorldTarget || null
       : null;
+
+  await runQuickInstallProject({
+    platform,
+    projectId,
+    projectType,
+    title,
+    iconUrl,
+    targetId,
+    mcVersion,
+    loader,
+    worldName,
+  });
+}
+
+async function runQuickInstallProject(opts) {
+  const { platform, projectId, projectType, title, iconUrl, targetId, mcVersion, loader, worldName } = opts;
+  if (state.installingProjects.has(projectId)) return;
+  const isPack = projectType === "modpack";
+  const inst = state.instances.find((i) => i.id === targetId);
+
+  const taskId = makeTaskId("quick-install");
+  registerTaskRetry(taskId, title, () => runQuickInstallProject(opts));
+  state.installingProjects.set(projectId, { taskId, title, percent: 0, stage: "downloading" });
+  syncProjectInstallUI(projectId);
 
   try {
     let res;
@@ -3290,8 +3407,14 @@ async function handleQuickInstallProject(btn) {
       showToast(`Installed ${title} → ${targetLabel} (${count} file${count === 1 ? "" : "s"})`, "ok");
       showBlockedModsIfAny(res, targetId);
     }
+    clearTaskOnSuccess(taskId);
   } catch (err) {
-    if (!String(err).toLowerCase().includes("cancelled")) showToast(err, "err");
+    if (!String(err).toLowerCase().includes("cancelled")) {
+      recordFailedTask(taskId, title, err);
+      showToast(formatFriendlyDownloadError(err), "err");
+    } else {
+      clearTaskOnSuccess(taskId);
+    }
   } finally {
     state.installingProjects.delete(projectId);
     syncProjectInstallUI(projectId);
@@ -3881,6 +4004,9 @@ async function installVersionAction({ platform, versionId, downloadUrl, manualUr
   if (projId && state.installingProjects.has(projId)) return;
   const projType = state.currentProject?.projectType || state.modhubType || "mod";
   const taskId = makeTaskId("install");
+  registerTaskRetry(taskId, title, () =>
+    installVersionAction({ platform, versionId, downloadUrl, manualUrl, title })
+  );
   if (projId) {
     state.installingProjects.set(projId, { taskId, title, percent: 0, stage: "downloading" });
     syncProjectInstallUI(projId);
@@ -3892,6 +4018,7 @@ async function installVersionAction({ platform, versionId, downloadUrl, manualUr
         state.installingProjects.delete(projId);
         syncProjectInstallUI(projId);
       }
+      clearTaskOnSuccess(taskId);
       if (manualUrl) await openUrlInBrowser(manualUrl);
       return;
     }
@@ -3904,12 +4031,18 @@ async function installVersionAction({ platform, versionId, downloadUrl, manualUr
       });
       await reloadCoreState();
       const count = res?.installedFiles?.length || 0;
+      clearTaskOnSuccess(taskId);
       showToast(`Installed modpack ${title} (${count} file${count === 1 ? "" : "s"})`, "ok");
       showBlockedModsIfAny(res, res?.instanceId);
       if (res.instanceId) await openInstanceDetail(res.instanceId);
     } catch (err) {
-      if (String(err).toLowerCase().includes("cancelled")) showToast("Download cancelled", "ok");
-      else showToast(err, "err");
+      if (String(err).toLowerCase().includes("cancelled")) {
+        clearTaskOnSuccess(taskId);
+        showToast("Download cancelled", "ok");
+      } else {
+        recordFailedTask(taskId, title, err);
+        showToast(formatFriendlyDownloadError(err), "err");
+      }
     } finally {
       if (projId) {
         state.installingProjects.delete(projId);
@@ -3972,11 +4105,17 @@ async function installVersionAction({ platform, versionId, downloadUrl, manualUr
     await refreshInstalledProjectIds();
     const inst = state.instances.find((i) => i.id === instId);
     const targetLabel = inst?.name || instId;
+    clearTaskOnSuccess(taskId);
     showToast(`Installed ${(res?.installedFiles || []).join(", ")} → ${targetLabel}`, "ok");
     showBlockedModsIfAny(res, instId);
   } catch (err) {
-    if (String(err).toLowerCase().includes("cancelled")) showToast("Download cancelled", "ok");
-    else showToast(err, "err");
+    if (String(err).toLowerCase().includes("cancelled")) {
+      clearTaskOnSuccess(taskId);
+      showToast("Download cancelled", "ok");
+    } else {
+      recordFailedTask(taskId, title, err);
+      showToast(formatFriendlyDownloadError(err), "err");
+    }
   } finally {
     if (projId) {
       state.installingProjects.delete(projId);
@@ -5589,16 +5728,21 @@ async function triggerPlayInstance(instId) {
   }
 
   const taskId = makeTaskId("launch");
+  const launchLabel = `Launch ${inst?.name || "Minecraft"}`;
+  registerTaskRetry(taskId, launchLabel, () => triggerPlayInstance(instId));
   try {
     await invoke("launch_instance", { instanceId: instId, taskId });
+    clearTaskOnSuccess(taskId);
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
     if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
       window.ConquestUX?.showHorizonWin7Notice?.(String(err));
     } else if (String(err).toLowerCase().includes("cancelled")) {
+      clearTaskOnSuccess(taskId);
       showToast("Launch cancelled", "ok");
     } else {
-      showToast(err, "err");
+      recordFailedTask(taskId, launchLabel, err);
+      showToast(formatFriendlyDownloadError(err), "err");
     }
   } finally {
     state.launchingIds.delete(instId);
@@ -5633,6 +5777,8 @@ async function triggerQuickPlayInstance(instId, serverOverride = null) {
   if (state.activeView === "play") updateCommandDeckStatuses();
   if (state.selectedInstanceId === instId) renderInstanceHeader();
   const taskId = makeTaskId("quickplay");
+  const qpLabel = `Quick Play ${inst.name}`;
+  registerTaskRetry(taskId, qpLabel, () => triggerQuickPlayInstance(instId, serverOverride));
   try {
     if (serverOverride && serverOverride !== inst.quickPlayServer) {
       await invoke("update_instance", {
@@ -5658,15 +5804,18 @@ async function triggerQuickPlayInstance(instId, serverOverride = null) {
       accountId: activeAcc?.id || null,
       taskId,
     });
+    clearTaskOnSuccess(taskId);
     showToast(`Quick Play → ${targetServer}`, "ok");
   } catch (err) {
     if (state.statuses[instId] === "preparing") state.statuses[instId] = "idle";
     if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
       window.ConquestUX?.showHorizonWin7Notice?.(String(err));
     } else if (String(err).toLowerCase().includes("cancelled")) {
+      clearTaskOnSuccess(taskId);
       showToast("Launch cancelled", "ok");
     } else {
-      showToast(err, "err");
+      recordFailedTask(taskId, qpLabel, err);
+      showToast(formatFriendlyDownloadError(err), "err");
     }
   } finally {
     state.launchingIds.delete(instId);
@@ -5696,6 +5845,8 @@ async function triggerLaunchWorld(instId, folderName) {
   if (state.activeView === "play") updateCommandDeckStatuses();
   if (state.selectedInstanceId === instId) renderInstanceHeader();
   const taskId = makeTaskId("world");
+  const wLabel = `Launch ${folderName}`;
+  registerTaskRetry(taskId, wLabel, () => triggerLaunchWorld(instId, folderName));
   try {
     await invoke("launch_instance_world", {
       instanceId: instId,
@@ -5703,6 +5854,7 @@ async function triggerLaunchWorld(instId, folderName) {
       accountId: activeAcc?.id || null,
       taskId,
     });
+    clearTaskOnSuccess(taskId);
     const isHorizon = String(inst.engine || "").toLowerCase() === "horizon";
     const verMatch = String(inst.mcVersion || "").match(/^(\d+)\.(\d+)/);
     const supportsDirect =
@@ -5720,9 +5872,11 @@ async function triggerLaunchWorld(instId, folderName) {
     if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
       window.ConquestUX?.showHorizonWin7Notice?.(String(err));
     } else if (String(err).toLowerCase().includes("cancelled")) {
+      clearTaskOnSuccess(taskId);
       showToast("Launch cancelled", "ok");
     } else {
-      showToast(err, "err");
+      recordFailedTask(taskId, wLabel, err);
+      showToast(formatFriendlyDownloadError(err), "err");
     }
   } finally {
     state.launchingIds.delete(instId);
@@ -5802,9 +5956,14 @@ async function boot() {
     await tauriEvent.listen("download-progress", (e) => {
       const ev = e.payload;
       if (!ev || !ev.taskId) return;
-      if (ev.stage === "cancelled" || ev.stage === "done" || ev.stage === "error" || ev.percent >= 100) {
+      if (ev.stage === "error") {
+        recordFailedTask(ev.taskId, ev.stage, ev.currentFile || "Network download interrupted");
+      } else if (ev.stage === "cancelled" || ev.stage === "done" || ev.percent >= 100) {
         state.activeTasks.delete(ev.taskId);
+        state.failedTasks.delete(ev.taskId);
+        state.taskRetryActions.delete(ev.taskId);
       } else {
+        state.failedTasks.delete(ev.taskId);
         state.activeTasks.set(ev.taskId, ev);
       }
       for (const [pid, entry] of state.installingProjects.entries()) {
@@ -5816,17 +5975,25 @@ async function boot() {
         }
       }
       if (String(ev.taskId).startsWith("upd_")) {
-        const pct = Math.max(8, Math.min(100, Math.round(ev.percent || 0)));
         const progWrap = el("update-card-progress");
         const progFill = el("update-card-progress-fill");
         const cardBtn = el("update-card-action-btn");
-        if (progWrap && progFill) {
-          progWrap.classList.remove("hidden");
-          progFill.style.width = `${pct}%`;
-        }
-        if (cardBtn) {
-          cardBtn.disabled = true;
-          cardBtn.textContent = pct >= 100 ? "Restarting..." : `Downloading ${pct}%`;
+        if (ev.stage === "error" || ev.stage === "cancelled") {
+          progWrap?.classList.add("hidden");
+          if (cardBtn) {
+            cardBtn.disabled = false;
+            cardBtn.textContent = "Retry Update";
+          }
+        } else {
+          const pct = Math.max(8, Math.min(100, Math.round(ev.percent || 0)));
+          if (progWrap && progFill) {
+            progWrap.classList.remove("hidden");
+            progFill.style.width = `${pct}%`;
+          }
+          if (cardBtn) {
+            cardBtn.disabled = true;
+            cardBtn.textContent = pct >= 100 ? "Restarting..." : `Downloading ${pct}%`;
+          }
         }
       }
       scheduleRenderActiveTasks();
@@ -6177,7 +6344,28 @@ async function boot() {
     if (cancelBtn) {
       const tid = cancelBtn.getAttribute("data-cancel-task");
       await invoke("cancel_download_task", { taskId: tid });
-      state.activeTasks.delete(tid);
+      clearTaskOnSuccess(tid);
+      return;
+    }
+
+    const retryTaskBtn = e.target.closest("[data-retry-task]");
+    if (retryTaskBtn) {
+      const tid = retryTaskBtn.getAttribute("data-retry-task");
+      const meta = state.taskRetryActions.get(tid);
+      state.failedTasks.delete(tid);
+      state.taskRetryActions.delete(tid);
+      renderActiveTasks();
+      if (typeof meta?.retryFn === "function") {
+        meta.retryFn();
+      }
+      return;
+    }
+
+    const dismissFailedBtn = e.target.closest("[data-dismiss-failed-task]");
+    if (dismissFailedBtn) {
+      const tid = dismissFailedBtn.getAttribute("data-dismiss-failed-task");
+      state.failedTasks.delete(tid);
+      state.taskRetryActions.delete(tid);
       renderActiveTasks();
       return;
     }
@@ -6690,22 +6878,36 @@ async function boot() {
     if (javaBtn) {
       const major = Number(javaBtn.getAttribute("data-install-java-major"));
       const src = state.javaSourceDraft || state.settings?.javaSource || "temurin";
-      const taskId = makeTaskId(`java-${major}`);
-      const prev = javaBtn.textContent;
-      javaBtn.disabled = true;
-      javaBtn.textContent = t(state.lang, "btnInstalling");
-      try {
-        await invoke("install_java_runtime", { major, source: src, taskId });
-        state.runtimes = await invoke("scan_java_runtimes");
-        renderJavaList();
-        showToast(`Java ${major} (${src}) installed`, "ok");
-      } catch (err) {
-        javaBtn.disabled = false;
-        javaBtn.textContent = prev;
-        if (!String(err).toLowerCase().includes("cancelled")) showToast(err, "err");
-      } finally {
-        clearActiveTask(taskId);
-      }
+      const runJavaInstall = async (btnRef) => {
+        const taskId = makeTaskId(`java-${major}`);
+        registerTaskRetry(taskId, `Java ${major} (${src})`, () => runJavaInstall(null));
+        const prev = btnRef?.textContent;
+        if (btnRef) {
+          btnRef.disabled = true;
+          btnRef.textContent = t(state.lang, "btnInstalling");
+        }
+        try {
+          await invoke("install_java_runtime", { major, source: src, taskId });
+          state.runtimes = await invoke("scan_java_runtimes");
+          renderJavaList();
+          clearTaskOnSuccess(taskId);
+          showToast(`Java ${major} (${src}) installed`, "ok");
+        } catch (err) {
+          if (btnRef) {
+            btnRef.disabled = false;
+            btnRef.textContent = prev;
+          }
+          if (!String(err).toLowerCase().includes("cancelled")) {
+            recordFailedTask(taskId, `Java ${major} (${src})`, err);
+            showToast(formatFriendlyDownloadError(err), "err");
+          } else {
+            clearTaskOnSuccess(taskId);
+          }
+        } finally {
+          clearActiveTask(taskId);
+        }
+      };
+      await runJavaInstall(javaBtn);
       return;
     }
 
@@ -6998,17 +7200,30 @@ async function boot() {
       showToast(err, "err");
     }
   });
-  el("detail-repair-btn").addEventListener("click", async () => {
-    el("detail-more-menu")?.classList.add("hidden");
+  async function runRepairInstance(instId) {
+    if (!instId) return;
+    const inst = state.instances.find((i) => i.id === instId);
     const taskId = makeTaskId("repair");
+    const label = `Repair ${inst?.name || "Profile"}`;
+    registerTaskRetry(taskId, label, () => runRepairInstance(instId));
     try {
-      await invoke("repair_instance", { id: state.selectedInstanceId, taskId });
+      await invoke("repair_instance", { id: instId, taskId });
+      clearTaskOnSuccess(taskId);
       showToast("Profile files verified & repaired!", "ok");
     } catch (err) {
-      if (!String(err).toLowerCase().includes("cancelled")) showToast(err, "err");
+      if (!String(err).toLowerCase().includes("cancelled")) {
+        recordFailedTask(taskId, label, err);
+        showToast(formatFriendlyDownloadError(err), "err");
+      } else {
+        clearTaskOnSuccess(taskId);
+      }
     } finally {
       clearActiveTask(taskId);
     }
+  }
+  el("detail-repair-btn").addEventListener("click", async () => {
+    el("detail-more-menu")?.classList.add("hidden");
+    await runRepairInstance(state.selectedInstanceId);
   });
   el("detail-delete-btn").addEventListener("click", async () => {
     el("detail-more-menu")?.classList.add("hidden");
@@ -7831,26 +8046,39 @@ async function boot() {
       el("start-import-btn").disabled = true;
     }
   });
-  el("start-import-btn").addEventListener("click", async () => {
-    if (!state.importPath) return;
+  async function runImportPackFile(importPath, customName) {
     const taskId = makeTaskId("import");
-    closeModal("import-pack-modal");
+    const label = customName || importPath.split(/[\\/]/).pop() || "Modpack Import";
+    registerTaskRetry(taskId, label, () => runImportPackFile(importPath, customName));
     try {
       const res = await invoke("import_pack_file", {
-        path: state.importPath,
-        customName: el("import-custom-name").value.trim() || null,
+        path: importPath,
+        customName: customName || null,
         taskId,
       });
       await reloadCoreState();
       const count = res?.installedFiles?.length || 0;
+      clearTaskOnSuccess(taskId);
       showToast(`Imported ${count} file(s)`, "ok");
       showBlockedModsIfAny(res, res?.instanceId);
       if (res.instanceId) await openInstanceDetail(res.instanceId);
     } catch (err) {
-      if (!String(err).toLowerCase().includes("cancelled")) showToast(err, "err");
+      if (!String(err).toLowerCase().includes("cancelled")) {
+        recordFailedTask(taskId, label, err);
+        showToast(formatFriendlyDownloadError(err), "err");
+      } else {
+        clearTaskOnSuccess(taskId);
+      }
     } finally {
       clearActiveTask(taskId);
     }
+  }
+  el("start-import-btn").addEventListener("click", async () => {
+    if (!state.importPath) return;
+    const path = state.importPath;
+    const customName = el("import-custom-name").value.trim() || null;
+    closeModal("import-pack-modal");
+    await runImportPackFile(path, customName);
   });
 
   // Custom Frameless Titlebar Controls & Quick Actions
@@ -8004,6 +8232,9 @@ async function boot() {
     el("inst-edit-jvm-args-wrap")?.classList.toggle("hidden", isH);
   });
   async function installHorizonBuild(tag = null, triggerBtn = null) {
+    const taskId = makeTaskId("horizon");
+    const label = tag ? `Horizon ${tag}` : "Horizon Rust Nightly";
+    registerTaskRetry(taskId, label, () => installHorizonBuild(tag, null));
     const prev = triggerBtn?.textContent;
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -8011,17 +8242,24 @@ async function boot() {
       triggerBtn.textContent = "Installing...";
     }
     try {
-      const st = await invoke("install_horizon_runtime", { tag: tag || null });
+      const st = await invoke("install_horizon_runtime", { tag: tag || null, taskId });
       state.horizonStatus = st;
       renderHorizonStatusUI(st);
       renderHorizonNightlyPanel();
       renderInstanceHeader();
       if (state.activeView === "play") renderCommandDeck();
       if (state.activeView === "profiles") renderProfilesLibrary();
+      clearTaskOnSuccess(taskId);
       showToast(`Horizon Rust ${st?.installedName || st?.installedTag || ""} ready`, "ok");
     } catch (err) {
-      showToast(err, "err");
+      if (!String(err).toLowerCase().includes("cancelled")) {
+        recordFailedTask(taskId, label, err);
+        showToast(formatFriendlyDownloadError(err), "err");
+      } else {
+        clearTaskOnSuccess(taskId);
+      }
     } finally {
+      clearActiveTask(taskId);
       if (triggerBtn) {
         triggerBtn.disabled = false;
         triggerBtn.classList.remove("btn-loading");
@@ -8030,6 +8268,8 @@ async function boot() {
     }
   }
   async function prepareHorizonNow(triggerBtn = null) {
+    const taskId = makeTaskId("horizon-prep");
+    registerTaskRetry(taskId, "Horizon Resources", () => prepareHorizonNow(null));
     const prev = triggerBtn?.textContent;
     if (triggerBtn) {
       triggerBtn.disabled = true;
@@ -8037,18 +8277,23 @@ async function boot() {
       triggerBtn.textContent = "Preparing...";
     }
     try {
-      const st = await invoke("prepare_horizon_resources");
+      const st = await invoke("prepare_horizon_resources", { taskId });
       state.horizonStatus = st;
       renderHorizonStatusUI(st);
       renderHorizonNightlyPanel();
+      clearTaskOnSuccess(taskId);
       showToast("Horizon Rust resources prepared and ready to play", "ok");
     } catch (err) {
       if (String(err).includes("[HORIZON_WIN7_INCOMPAT]")) {
         window.ConquestUX?.showHorizonWin7Notice?.(String(err));
+      } else if (!String(err).toLowerCase().includes("cancelled")) {
+        recordFailedTask(taskId, "Horizon Resources", err);
+        showToast(formatFriendlyDownloadError(err), "err");
       } else {
-        showToast(err, "err");
+        clearTaskOnSuccess(taskId);
       }
     } finally {
+      clearActiveTask(taskId);
       if (triggerBtn) {
         triggerBtn.disabled = false;
         triggerBtn.classList.remove("btn-loading");
@@ -8678,13 +8923,20 @@ async function installLauncherUpdate(isAuto = false) {
     cardFill.style.width = "14%";
   }
   let willRestart = false;
+  const taskId = makeTaskId("upd");
+  const updateLabel = info.latestVersion
+    ? `Launcher Update v${info.latestVersion}`
+    : "Launcher Update";
+  registerTaskRetry(taskId, updateLabel, () => installLauncherUpdate(false));
   try {
     const res = await invoke("download_and_install_update", {
       downloadUrl: info.downloadUrl,
       filename: info.filename || null,
       sha256: info.sha256 || null,
+      taskId,
     });
     willRestart = Boolean(res?.shouldExit);
+    clearTaskOnSuccess(taskId);
     if (willRestart) {
       if (cardBtn) cardBtn.textContent = "Restarting...";
       showToast("Applying update and restarting Conquest Launcher", "ok");
@@ -8699,16 +8951,22 @@ async function installLauncherUpdate(isAuto = false) {
   } catch (err) {
     if (cardBtn) {
       cardBtn.disabled = false;
-      cardBtn.textContent = "Update";
+      cardBtn.textContent = "Retry Update";
     }
     cardProg?.classList.add("hidden");
-    showToast(err, "err");
+    if (!String(err).toLowerCase().includes("cancelled")) {
+      recordFailedTask(taskId, updateLabel, err);
+      showToast(formatFriendlyDownloadError(err), "err");
+    } else {
+      clearTaskOnSuccess(taskId);
+    }
   } finally {
+    clearActiveTask(taskId);
     state.launcherUpdating = false;
     if (btn) btn.disabled = false;
     if (!willRestart && cardBtn) {
       cardBtn.disabled = false;
-      cardBtn.textContent = "Update";
+      if (cardBtn.textContent !== "Retry Update") cardBtn.textContent = "Update";
     }
   }
 }
